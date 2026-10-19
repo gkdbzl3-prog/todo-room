@@ -60,3 +60,13 @@ test("같은 기간의 중복 uid는 최신 삭제를 오래된 많은 항목보
     record([], { id: "other-device", updatedAt: { seconds: 20 } }),
   ] }]), []);
 });
+
+test("최근 접속한 날의 빈 일간 목록도 활동 근거를 보존한다", () => {
+  const now = Date.now();
+  const daily = project([], [{ key: "2026-10-18", records: [record([], { updatedAt: now - 86400000 })] }]);
+  assert.equal(daily.length, 1);
+  assert.deepEqual(daily[0].todos, []);
+  const [member] = mergeDisplayMembers(daily, [record([open], { updatedAt: 1 })]);
+  assert.equal(member.updatedAt, now - 86400000);
+  assert.deepEqual(member.weeklyTodos, [open]);
+});

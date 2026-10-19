@@ -49,6 +49,12 @@ export function isMemberRecentlyActive(
   return !!millis && now - millis < graceMs;
 }
 
+export function isMemberVisible(member, now = Date.now()) {
+  // 투두의 생성일이나 미완료 여부가 아니라 멤버의 마지막 활동으로 숨김을 정한다.
+  // 숨김은 표시 규칙일 뿐 이월 목록을 지우지 않는다.
+  return !!member?.isMe || isMemberRecentlyActive(member, now);
+}
+
 export function getUpdatedAtValue(updatedAt) {
   if (!updatedAt) return 0;
   if (typeof updatedAt === "number") return updatedAt;

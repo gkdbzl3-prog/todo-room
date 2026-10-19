@@ -12,14 +12,16 @@ const data = new Map(Object.entries({
   "weekly/2026-10-19/users": [{ id: "11111111-1111-4111-8111-111111111111", nickname: "테스트 관찰자", todos: [
     { id: 11, text: "30일 넘은 내 주간", done: false, createdAt: 1 }
   ] }],
-  "daily/2026-10-16/users": [{ id: "haru", nickname: "하루끝", todos: [
+  "daily/2026-10-16/users": [{ id: "haru", nickname: "하루끝", updatedAt: { seconds: Date.parse("2026-10-16T03:00:00Z") / 1000 }, todos: [
     { id: 1, text: "일간 미완료", done: false, createdAt: 1 },
     { id: 2, text: "일간 완료", done: true },
     { id: 3, text: "오늘만 항목", oneOff: true }
   ] }],
-  "weekly/2026-08-03/users": [{ id: "haru", nickname: "하루끝", todos: [
+  "weekly/2026-08-03/users": [{ id: "haru", nickname: "하루끝", updatedAt: { seconds: Date.parse("2026-08-03T03:00:00Z") / 1000 }, todos: [
     { id: 4, text: "오래된 주간 미완료", done: false, createdAt: 1 },
     { id: 5, text: "지난주 완료", done: true, completedAt: 1 }
+  ] }, { id: "inactive", nickname: "장기미접속", updatedAt: { seconds: Date.parse("2026-08-03T03:00:00Z") / 1000 }, todos: [
+    { id: 20, text: "장기미접속자의 미완료", done: false }
   ] }]
 }));
 const listeners = new Set();
@@ -101,6 +103,7 @@ try {
   const card = page.locator(".member-card").filter({ hasText: "하루끝" });
   await card.getByText("일간 미완료", { exact: true }).waitFor();
   await card.getByText("오래된 주간 미완료", { exact: true }).waitFor();
+  assert.equal(await page.locator(".member-card").filter({ hasText: "장기미접속" }).count(), 0);
   assert.equal(await card.getByText("일간 완료", { exact: true }).count(), 0);
   assert.equal(await card.getByText("오늘만 항목", { exact: true }).count(), 0);
   assert.equal(await card.getByText("지난주 완료", { exact: true }).count(), 0);
@@ -127,8 +130,18 @@ try {
   });
   assert.equal(await card.getByText("일간 미완료", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.__fixture.writes.some(ref => ref.id === "haru")), false);
+  assert.equal(await page.evaluate(() => window.__fixture.writes.some(ref => ref.id === "inactive")), false);
+  // 다시 접속하면 기존 미완료 주간 투두를 가진 채 카드가 돌아온다.
+  await page.evaluate(() => window.__fixture.replace("daily/2026-10-26/users", [{
+    id: "inactive", nickname: "장기미접속", todos: [], updatedAt: { seconds: Date.now() / 1000 }
+  }]));
+  await page.locator(".member-card").filter({ hasText: "장기미접속" }).getByText("장기미접속자의 미완료", { exact: true }).waitFor();
+  await page.clock.setSystemTime(new Date("2026-10-27T12:00:00+09:00"));
+  await page.clock.runFor(10001);
+  await page.waitForFunction(() => window.__fixture.writes.some(ref => ref.path === "daily/2026-10-27/users"));
+  await page.locator(".member-card").filter({ hasText: "장기미접속" }).getByText("장기미접속자의 미완료", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log("PASS: 미접속 이월, 30일 미완료 유지, 최신 빈 목록 우선, 실시간 교체, 다음 주 완료 정리, 남의 데이터 쓰기 없음");
+  console.log("PASS: 미접속 이월, 30일 미접속 숨김/재접속 복귀, 오래된 미완료 유지, 최신 빈 목록 우선, 다음 주 완료 정리");
 } finally {
   await browser.close();
 }

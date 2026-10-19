@@ -3,6 +3,7 @@ import {
   getTodoCount,
   getUpdatedAtValue,
   isMemberRecentlyActive,
+  isMemberVisible,
   MEMBER_PRESENCE_GRACE_MS,
   mergeDisplayMembers,
 } from "./displayMembers.js";
@@ -226,6 +227,27 @@ const ts = (iso) => ({ seconds: Math.floor(Date.parse(iso) / 1000) });
     );
     assert.equal(members.length, 1);
   }
+}
+
+// 이월된 할 일이 남아 있어도 30일 미접속 멤버는 숨긴다. 항목 나이와 접속 나이는 별개다.
+{
+  const now = Date.parse("2026-10-19T03:00:00Z");
+  const member = {
+    todos: [{ id: "daily", done: false, createdAt: 1 }],
+    weeklyTodos: [{ id: "weekly", done: false, createdAt: 1 }],
+    fromHistory: true,
+  };
+  assert.equal(isMemberVisible({ ...member, updatedAt: now - 29 * 86400000 }, now), true);
+  assert.equal(isMemberVisible({ ...member, updatedAt: now - 30 * 86400000 }, now), false);
+  assert.equal(isMemberVisible({ ...member, updatedAt: now - 31 * 86400000 }, now), false);
+  assert.equal(isMemberVisible({ ...member, isMe: true }, now), true);
+  assert.equal(isMemberVisible(member, now), false);
+  // 오래된 주간 투두가 있어도 최근에 일간/루틴을 썼다면 최근 활동 기준을 따른다.
+  const [active] = mergeDisplayMembers(
+    [{ id: "haru", nickname: "하루끝", todos: [], updatedAt: now - 86400000 }],
+    [{ id: "haru", nickname: "하루끝", todos: member.weeklyTodos, updatedAt: now - 60 * 86400000 }]
+  );
+  assert.equal(isMemberVisible(active, now), true);
 }
 
 console.log("display member merge tests passed");

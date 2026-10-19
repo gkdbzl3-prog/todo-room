@@ -33,6 +33,7 @@ import {
   getTodoCount,
   getUpdatedAtValue,
   isMemberRecentlyActive,
+  isMemberVisible,
   MEMBER_PRESENCE_GRACE_MS,
   mergeDisplayMembers,
   normalizeNickname,
@@ -3520,15 +3521,8 @@ export default function App() {
   });
   const hasRoutineItems = (m) => (m?.routineItems?.length || 0) > 0;
   const isRecentlyActive = (m) => isMemberRecentlyActive(m);
-  // 미완료 일간/주간 목록은 본인 접속 여부와 무관하게 남는다.
-  // 할 일이 없는 사람만 최근 활동 여부로 카드 표시를 결정한다.
-  const visibleMembers = allMembers.filter(
-    (member) =>
-      member.isMe ||
-      getTodoCount(member.todos) > 0 ||
-      getTodoCount(member.weeklyTodos) > 0 ||
-      isRecentlyActive(member)
-  );
+  // 미완료는 계속 이월하되, 30일 미접속 멤버의 카드는 숨긴다.
+  const visibleMembers = allMembers.filter((member) => isMemberVisible(member));
   const ghostCandidates = allMembers.filter(
     (member) =>
       !member.isMe &&

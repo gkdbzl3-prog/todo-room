@@ -1,4 +1,4 @@
-import { getUpdatedAtMillis, normalizeNickname } from "./displayMembers.js";
+import { getUpdatedAtMillis, isMemberRecentlyActive, normalizeNickname } from "./displayMembers.js";
 import { resetTodosForNewDay } from "./dailyCarry.js";
 import { mergeWeeklyForNewWeek } from "./weeklyKeep.js";
 
@@ -33,7 +33,11 @@ export function projectMemberCarry(currentRecords, history, kind, weekStart) {
       const todos = kind === "weekly"
         ? mergeWeeklyForNewWeek(record.todos, [], weekStart)
         : resetTodosForNewDay(record.todos);
-      if (todos.length) result.set(key, { ...record, todos, fromHistory: true });
+      // 최근 접속한 날의 빈 목록도 활동 근거다. 버리면 오래된 주간 투두만
+      // 있는 멤버가 접속 다음 날 다시 장기미접속으로 오인된다.
+      if (todos.length || isMemberRecentlyActive(record)) {
+        result.set(key, { ...record, todos, fromHistory: true });
+      }
     }
   }
   return [...result.values()];
