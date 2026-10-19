@@ -82,6 +82,7 @@ import {
 import { buildCarryMerge, pickCarrySource, resetTodosForNewDay } from "./dailyCarry";
 import { mergeWeeklyForNewWeek, sameWeeklyTodos } from "./weeklyKeep";
 import { buildCertList } from "./todayCertList";
+import { projectMemberCarry } from "./memberCarry.js";
 /* ── 유틸 ── */
 // 새벽 2시 기준: 2시 이전이면 전날로 취급
 function getEffectiveDate() {
@@ -166,6 +167,18 @@ function legacyWeekKeyForDate(dateKey) {
   const day = d.getDay();
   d.setDate(d.getDate() - ((day + 6) % 7));
   return formatUtcDateKey(d);
+}
+
+// 기록이 있는 모든 주 + 날짜 인덱스가 없는 옛 주간 문서를 위한 최근 5주.
+// 5주를 넘겼다는 이유로 기록이 있는 미완료 목록을 버리지 않는다.
+function historicalWeekKeys(dates, currentWeek, legacyWeek) {
+  const keys = new Set(dates.flatMap((date) => [weekKeyForDate(date), legacyWeekKeyForDate(date)]));
+  let previous = currentWeek;
+  for (let i = 0; i < 5; i += 1) {
+    previous = previousWeekKeyFrom(previous);
+    keys.add(previous);
+  }
+  return [...keys].filter((key) => key < currentWeek && key !== legacyWeek).sort().reverse();
 }
 
 function isValidUid(uid) {
@@ -757,29 +770,8 @@ function isRoutineItemDone(item) {
   return !!item.done;
 }
 
-const STALE_TODO_DAYS = 30;
-// 주간 목록을 이어받을 때 거슬러 볼 주 수. 한 주를 통째로 건너뛰어도 잃지 않는다.
-const WEEKLY_LOOKBACK_WEEKS = 5;
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-
-// 1달(STALE_TODO_DAYS) 넘게 미완료인 항목은 제거. createdAt이 없는 레거시 항목은 now로 채워 새 시계 시작.
-function sweepStaleTodos(todos, now = Date.now()) {
-  const cutoff = now - STALE_TODO_DAYS * MS_PER_DAY;
-  return (todos || [])
-    .map((todo) =>
-      typeof todo?.createdAt === "number" ? todo : { ...todo, createdAt: now }
-    )
-    .filter((todo) => todo.done || todo.createdAt >= cutoff);
-}
-
-// 이월 소스: 오늘 이전에 넘길 항목이 실제로 남아 있는 "가장 최근" 날의 데이터.
-// 어제만 보지 않으므로 중간에 빈 날이나 전부 완료한 날이 있어도 미완료 항목이 안 사라진다.
-// (STALE_TODO_DAYS보다 오래된 날은 어차피 sweep 대상이라 스캔 안 함)
+// 오늘 이전의 최신 저장 목록. 접속 간격이나 항목 나이로 미완료를 버리지 않는다.
 async function findCarrySourceDaily(userUid, currentDateKey) {
-  const cutoff = new Date(`${currentDateKey}T00:00:00`);
-  cutoff.setDate(cutoff.getDate() - STALE_TODO_DAYS);
-  const cutoffKey = formatLocalDateKey(cutoff);
-
   const historySnap = await getDocs(
     query(collection(db, historyDatesCol()), orderBy("date", "desc"))
   );
@@ -788,11 +780,10 @@ async function findCarrySourceDaily(userUid, currentDateKey) {
   for (const historyDoc of historySnap.docs) {
     const historyDate = historyDoc.data().date;
     if (!historyDate || historyDate >= currentDateKey) continue;
-    if (historyDate < cutoffKey) break;
     candidateDates.push(historyDate);
   }
 
-  // 순차로 읽으면 최대 30번의 왕복이라 이월이 수 초씩 늦어진다. 그 사이 사용자가
+  // 순차로 읽으면 여러 번 왕복하므로 이월이 늦어진다. 그 사이 사용자가
   // 빈 목록을 보고 새 항목을 적으면 쓰기가 엇갈리므로, 한 번에 읽고 최근 날을 고른다.
   const snaps = await Promise.all(
     candidateDates.map((historyDate) =>
@@ -2104,7 +2095,7 @@ export default function App() {
 
         if (cancelled) return;
 
-        // 어제 하루가 아니라, uid doc이 있는 가장 최근 날에서 이월(빈 날 건너뜀).
+        // uid 문서가 있는 가장 최근 날에서 이월. 빈 목록도 최신 저장 상태다.
         const sourceData = await findCarrySourceDaily(uid, today);
 
         if (cancelled) return;
@@ -2187,14 +2178,18 @@ export default function App() {
         // 이번 주에 항목이 이미 있어도 멈추지 않는다 — 이어받기가 돌기 전에
         // 사용자가 적은 항목이 있을 수 있고, 지난주 완수 항목 정리도 해야 한다.
         let sourceTodos = null;
-        let lookupWeek = currentWeekKey;
-        for (let i = 0; i < WEEKLY_LOOKBACK_WEEKS; i += 1) {
-          lookupWeek = previousWeekKeyFrom(lookupWeek);
+        const historySnap = await getDocs(collection(db, historyDatesCol()));
+        if (cancelled) return;
+        const lookupWeeks = historicalWeekKeys(
+          historySnap.docs.map((d) => d.data().date).filter(Boolean),
+          currentWeekKey,
+          legacyWeekKeyValue
+        );
+        for (const lookupWeek of lookupWeeks) {
           const snap = await getDoc(doc(db, weeklyCol(lookupWeek), uid));
           if (cancelled) return;
-          const todos = snap.exists() ? snap.data().todos || [] : [];
-          if (todos.length > 0) {
-            sourceTodos = todos;
+          if (snap.exists()) {
+            sourceTodos = snap.data().todos || [];
             break;
           }
         }
@@ -2229,9 +2224,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [uid, nicknameConfirmed, nickname, avatar, currentWeekKey]);
+  }, [uid, nicknameConfirmed, nickname, avatar, currentWeekKey, legacyWeekKeyValue]);
 
-  /* ── 진입 시 1회: 내일 투두 자동 이동 + 30일 지난 미완료 정리 ── */
+  /* ── 진입 시 1회: 내일 투두 자동 이동 ── */
   useEffect(() => {
     if (!nicknameConfirmed || !uid) return;
     if (!membersReady) return;
@@ -2280,27 +2275,6 @@ export default function App() {
       movedTomorrow = true;
     }
 
-    // 2) 하루 1회: 30일 넘은 미완료 항목 제거 (오늘+주간)
-    const sweepKey = `todoRoom_lastSweep_${uid}`;
-    if (localStorage.getItem(sweepKey) !== currentDayKey) {
-      const sweptDaily = sweepStaleTodos(nextDaily, now);
-      if (sweptDaily.length !== nextDaily.length) {
-        nextDaily = sweptDaily;
-        dailyChanged = true;
-      }
-
-      const sweptWeekly = sweepStaleTodos(myWeekly, now);
-      if (sweptWeekly.length !== myWeekly.length) {
-        pendingWeeklyTodosRef.current = sweptWeekly;
-        // 저장소 정리 결과를 같은 effect에서 화면 상태에도 반영한다.
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setMyWeekly(sweptWeekly);
-        syncMyWeekly(sweptWeekly);
-      }
-
-      localStorage.setItem(sweepKey, currentDayKey);
-    }
-
     // 예약이 전부 루틴으로 들어가면 오늘 목록은 그대로다. 그래도 tomorrow를 비우고
     // 루틴을 써야 하므로 dailyChanged만 보고 판단하면 안 된다.
     if (dailyChanged || movedTomorrow) {
@@ -2310,6 +2284,8 @@ export default function App() {
         // Firestore 쓰기 실패 시 tomorrow 데이터 복구해서 다음 진입에 재시도 가능.
         const restore = { todos: stored.todos, setAt: stored.setAt };
         saveStoredTomorrow(tomorrowStorageKey, { todos: [], setAt: "" });
+        // 저장소의 예약 이동을 즉시 화면에도 반영해 effect 재진입 시 중복 이동을 막는다.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setMyTomorrow([]);
         if (dailyChanged) commitMyDaily(nextDaily);
         if (nextRoutine) setMyRoutine(nextRoutine);
@@ -2442,6 +2418,10 @@ export default function App() {
 
     // 데일리 멤버 리스너
     const dailyDocsBySource = new Map();
+    let historicalDaily = [];
+    let historicalWeekly = [];
+    let historyGeneration = 0;
+    const historyReads = new Map();
     let cancelled = false;
     let dailyLoaded = false;
     const weeklyLoadedKeys = new Set();
@@ -2457,9 +2437,7 @@ export default function App() {
     };
 
     const applyDailyMembers = () => {
-      // 오늘 문서가 있는 사람만 멤버다. 예전엔 과거 날짜를 전부 훑어 사람별 최근
-      // 기록을 되살렸는데(findRecentDailyFallbackRecords), 그 기록이 그때의 미완료
-      // todos를 안고 오는 바람에 몇 달 전에 떠난 사람도 계속 카드로 남았다.
+      // 내 입력 동기화에는 현재 문서만 쓴다. 과거 이월은 남의 표시 목록에만 적용한다.
       const all = mergeRecordsByNickname(dailyDocsBySource.get("today") || []);
 
       const { preferred: preferredSelf, selfCandidates } = chooseSelfRecord(
@@ -2479,9 +2457,9 @@ export default function App() {
       });
 
       setMembers(
-        mergeRecordsByNickname(
-          all.filter((member) => !selfCandidates.some((self) => self.id === member.id))
-        )
+        projectMemberCarry(dailyDocsBySource.get("today") || [], historicalDaily, "daily")
+          .filter((member) => member.id !== uid && !hasSameNickname(member, nickname) &&
+            !selfCandidates.some((self) => self.id === member.id))
       );
     };
 
@@ -2544,9 +2522,9 @@ export default function App() {
       });
 
       setWeeklyMembers(
-        mergeRecordsByNickname(
-          all.filter((member) => !selfCandidates.some((self) => self.id === member.id))
-        )
+        projectMemberCarry(all, historicalWeekly, "weekly", weekStartMsFrom(currentWeekKey))
+          .filter((member) => member.id !== uid && !hasSameNickname(member, nickname) &&
+            !selfCandidates.some((self) => self.id === member.id))
       );
     };
 
@@ -2571,6 +2549,39 @@ export default function App() {
       )
     );
 
+    // 과거 목록은 날짜당 한 번 읽고, 현재 목록은 위 실시간 구독을 따른다.
+    // 전부 읽힌 뒤 한꺼번에 반영해야 늦게 도착한 최신 삭제가 옛 미완료에 가려지지 않는다.
+    const readHistoryPeriod = (path, key) => {
+      if (!historyReads.has(path)) {
+        historyReads.set(path, getDocs(collection(db, path)).then((snap) => ({
+          key,
+          records: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+        })).catch((error) => {
+          historyReads.delete(path);
+          throw error;
+        }));
+      }
+      return historyReads.get(path);
+    };
+    const loadMemberHistory = async (dates) => {
+      const generation = ++historyGeneration;
+      const days = [...new Set(dates.filter((d) => d < currentDayKey))];
+      const weeks = historicalWeekKeys(dates, currentWeekKey, legacyWeekKeyValue);
+      try {
+        const [daily, weekly] = await Promise.all([
+          Promise.all(days.map((key) => readHistoryPeriod(dailyCol(key), key))),
+          Promise.all(weeks.map((key) => readHistoryPeriod(weeklyCol(key), key))),
+        ]);
+        if (cancelled || generation !== historyGeneration) return;
+        historicalDaily = daily;
+        historicalWeekly = weekly;
+        applyDailyMembers();
+        applyWeeklyMembers();
+      } catch (error) {
+        if (!cancelled) console.error("Failed to load member carry history", error);
+      }
+    };
+
     // 히스토리 날짜 리스너 (과거순 정렬)
     let historyAutoLoaded = false;
     const unsubHistory = onSnapshot(
@@ -2580,6 +2591,7 @@ export default function App() {
         snap.forEach((d) => dates.push(d.data().date));
         const filtered = dates.filter((d) => d !== currentDayKey);
         setHistoryDates(filtered);
+        void loadMemberHistory(dates);
 
         // 어제 기록 자동 로드 (최초 1회)
         if (!historyAutoLoaded && filtered.length > 0) {
@@ -3508,14 +3520,13 @@ export default function App() {
   });
   const hasRoutineItems = (m) => (m?.routineItems?.length || 0) > 0;
   const isRecentlyActive = (m) => isMemberRecentlyActive(m);
-  // 남의 카드는 "오늘 실제로 와 있다"는 근거가 있을 때만 띄운다.
-  // 주간·내일 투두와 루틴 문서는 며칠씩 남아 있어서, 한참 안 들어온 사람도 계속
-  // 멤버로 보이게 만들었다. 그 둘은 존재 근거에서 빼고 오늘 투두와 최근 updatedAt만 본다.
-  // 막는 게 아니라 미루는 것 — 그 사람이 오늘 열어 뭐든 적으면 바로 다시 나타난다.
+  // 미완료 일간/주간 목록은 본인 접속 여부와 무관하게 남는다.
+  // 할 일이 없는 사람만 최근 활동 여부로 카드 표시를 결정한다.
   const visibleMembers = allMembers.filter(
     (member) =>
       member.isMe ||
       getTodoCount(member.todos) > 0 ||
+      getTodoCount(member.weeklyTodos) > 0 ||
       isRecentlyActive(member)
   );
   const ghostCandidates = allMembers.filter(
@@ -3527,6 +3538,7 @@ export default function App() {
       // 아래 정리 루틴은 그 id로 daily/weekly/routines/events/challenges 문서를
       // 지우므로, 넣으면 남의 루틴 문서를 지운다.
       !member.fromRoutineOnly &&
+      !member.fromHistory &&
       getMemberTodoTotal(member) === 0 &&
       !hasRoutineItems(member) &&
       !isRecentlyActive(member)

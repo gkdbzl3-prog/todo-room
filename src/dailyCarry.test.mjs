@@ -109,11 +109,8 @@ const texts = (todos) => todos.map((todo) => todo.text);
   assert.deepEqual(texts(additions), ["여성외과"]);
 }
 
-console.log("dailyCarry tests passed");
 
-// Regression (2026-09-27 실제 데이터): 이월 소스를 "todos가 비지 않은 첫 날"로 고르면,
-// 09-03(여성외과 완료 1개)에서 멈춰 08-31의 미완료 2개를 영구히 못 본다.
-// 넘길 항목이 실제로 있는 날까지 계속 훑어야 한다.
+// 최신 빈 목록을 건너뛰면 삭제한 미완료가 되살아난다.
 {
   const source = pickCarrySource([
     { todos: [] },                                              // 09-18: 빈 배열
@@ -128,13 +125,15 @@ console.log("dailyCarry tests passed");
     },
   ]);
 
-  assert.equal(source.avatar, "🐰");
-  assert.deepEqual(texts(resetTodosForNewDay(source.todos)), ["택배 부치기", "강의 시청"]);
+  assert.deepEqual(source, { todos: [] });
+  assert.deepEqual(resetTodosForNewDay(source.todos), []);
 }
 
-// 넘길 게 아무 날에도 없으면 null — 호출 측이 "이월할 것 없음"으로 처리한다.
+// 빈 문서도 최신 상태이며, 문서가 전혀 없을 때만 null이다.
 {
-  assert.equal(pickCarrySource([{ todos: [] }, { todos: [{ id: 1, done: true }] }]), null);
+  assert.deepEqual(pickCarrySource([{ todos: [] }, { todos: [{ id: 1, done: true }] }]), { todos: [] });
   assert.equal(pickCarrySource([]), null);
   assert.equal(pickCarrySource(undefined), null);
 }
+
+console.log("dailyCarry tests passed");

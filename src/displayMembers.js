@@ -105,10 +105,9 @@ export function mergeDisplayMembers(
         avatar: member.avatar,
         todos: [],
         weeklyTodos: member.todos || [],
-        // updatedAt은 반드시 들고 와야 한다. 오늘 daily 문서가 없는 멤버의 카드는
-        // 24시간 grace(isRecentlyActive)만이 살려주고, 그 판단은 updatedAt에만
-        // 의존한다. 여기서 흘리면 어제 활동한 사람도 grace 없이 바로 사라진다.
+        // 투두가 비었을 때도 최근 활동 여부로 카드를 남길 수 있도록 보존한다.
         updatedAt: member.updatedAt,
+        fromHistory: member.fromHistory,
         isMe: false,
       });
       return;
@@ -130,6 +129,7 @@ export function mergeDisplayMembers(
           ? member.updatedAt
           : existing.updatedAt,
       isMe: false,
+      fromHistory: existing.fromHistory || member.fromHistory,
     });
   });
 
