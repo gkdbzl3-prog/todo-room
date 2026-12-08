@@ -9,7 +9,7 @@ Firebase SDK 없이 Flask 서버가 Firestore REST를 대신 불러 주고, 화�
 
 | 파일 | 역할 |
 | --- | --- |
-| `app.py` | Firestore REST 통로. `/api/batch`(읽기), `/api/save`(내 문서 저장), `/api/presence`(오늘 접속 표시) |
+| `app.py` | Firestore REST 통로. `/api/batch`(읽기), `/api/save`(내 문서 저장), `/api/presence`(오늘 접속 표시), `/api/notify`(완수 알림) |
 | `index.html` | **빌드 결과물.** 직접 고치지 말 것 |
 | `build.py` | `index.html` 생성기. 원본 `src/*.js` 로직 모듈, `App.jsx`의 순수 함수, `App.css`를 그대로 가져와 `client/*.js`와 묶는다 |
 | `client/core.js` | 상태·동기화(저장 대기열, 충돌 시 재적용, 이월/주간 리셋/내일 예약 이동 등 원본 흐름) |
@@ -50,3 +50,6 @@ python3 mobile-lite/build.py
 - 실시간 구독 대신 12초마다 새로 읽는다. 저장은 문서의 updateTime을 확인한 뒤에만
   쓰고, 그 사이 다른 기기가 바꿨으면 최신 문서 위에 내 조작을 다시 얹어 저장한다.
 - 멤버 카드의 지난 기록은 최근 40일만 읽는다. 관리자용 유령 계정 정리·자동 백업은 없다.
+- 원본이 9/27에 뺀 **완수 알림**을 라이트에만 되살렸다. 오늘·주간·루틴(detail 포함)을 완료로
+  넘기면 `daily/<날짜>/notifications`에 예전과 같은 문구로 남기고, MEMBERS 아래 ACTIVITY에
+  오늘 최근 3건을 보여 준다.

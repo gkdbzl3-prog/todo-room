@@ -94,6 +94,7 @@ const S = {
   routineCarry: null, // 닉네임을 바꿀 때 새 루틴 문서로 옮겨 갈 기존 루틴
   moving: false,
   historyView: { date: null, data: null, weeklyData: null, autoLoaded: false },
+  notices: [], // 오늘 완수 알림 최근 3건(ACTIVITY)
   ui: {
     tomorrowOpen: false,
     eventOpen: false,
@@ -451,7 +452,7 @@ function roomRequest(withChallenges) {
   const docs = [];
   if (withChallenges) lists.push("challenges");
   else docs.push(`challenges/${S.uid}`);
-  return { lists, docs };
+  return { lists, docs, notices: S.dayKey };
 }
 
 async function sync() {
@@ -514,9 +515,44 @@ function applyRemote(res, withChallenges) {
   } else if (Object.prototype.hasOwnProperty.call(res.docs || {}, `challenges/${S.uid}`)) {
     S.remote.challengeDoc = res.docs[`challenges/${S.uid}`];
   }
+  if (Array.isArray(res.notices)) S.notices = mergeNotices(res.notices, S.notices);
   if (S.remote.daily) S.dailyReady = true;
   if (S.remote.daily && weeklyByKey[S.weekKey] && weeklyByKey[S.legacyKey]) S.membersReady = true;
   adoptOwnFromRemote();
+}
+
+/* ───────── 완수 알림 ─────────
+   원본이 9/27에 걷어낸 "완수 알림"을 라이트에만 되살렸다. 투두·주간·루틴을 완료로 넘기는
+   순간 "닉네임님이 '할 일'을(를) 완수하였습니다!"를 daily/<날짜>/notifications에 남기고,
+   멤버 목록 아래 ACTIVITY에 오늘 최근 3건을 보여 준다. */
+const NOTICE_LIMIT = 3;
+const noticeTime = (n) => (n && n.createdAt && typeof n.createdAt.seconds === "number" ? n.createdAt.seconds : 0);
+
+function topNotices(list) {
+  const seen = new Set();
+  return arr(list)
+    .filter((n) => n && n.id && typeof n.message === "string" && !seen.has(n.id) && seen.add(n.id))
+    .sort((a, b) => noticeTime(b) - noticeTime(a))
+    .slice(0, NOTICE_LIMIT);
+}
+
+// 서버 목록이 기준. 다만 내가 방금 남긴 알림이 읽기보다 늦게 저장됐으면(서버 목록보다 새것) 남겨 둔다.
+function mergeNotices(server, local) {
+  const newest = arr(server).reduce((m, n) => Math.max(m, noticeTime(n)), 0);
+  return topNotices([...arr(server), ...arr(local).filter((n) => noticeTime(n) > newest)]);
+}
+
+function notifyComplete(text, scope) {
+  const value = String(text ?? "").trim();
+  if (!S.confirmed || !value) return;
+  const day = S.dayKey;
+  api("api/notify", { uid: S.uid, nickname: S.nickname, day, text: value, scope })
+    .then((res) => {
+      if (day !== S.dayKey || !res.doc) return;
+      S.notices = topNotices([res.doc, ...S.notices]);
+      render();
+    })
+    .catch((error) => console.warn("notify failed", error));
 }
 
 // 멤버 카드 이월(projectMemberCarry)에 쓰는 지난 목록. 30일 넘게 안 온 멤버는
@@ -948,6 +984,7 @@ function checkDayChange() {
   S.historyView.autoLoaded = false;
   S.hist = { daily: [], weekly: [], key: "", at: 0 };
   S.remote = null;
+  S.notices = [];
   render();
   void sync();
 }

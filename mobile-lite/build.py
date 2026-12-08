@@ -183,6 +183,14 @@ __CSS__
     .member-pick.current { border-color: #db3f24; }
     .member-pick-avatar { font-size: 24px; line-height: 1; }
     .member-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* 라이트 전용: 완수 알림 ACTIVITY 로그(원본이 9/27에 지운 App.css 그대로) */
+    .noti-log { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+    .noti-log-title { font-size: 10px; letter-spacing: 1.5px; font-weight: 800; opacity: 0.45; margin-bottom: 8px; }
+    .noti-log-item { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; font-size: 12px; opacity: 0.75; border-bottom: 1px solid rgba(255, 255, 255, 0.04); animation: logFadeIn 0.3s ease; }
+    .noti-log-item:last-child { border-bottom: none; }
+    .noti-log-icon { font-size: 13px; flex: 0 0 auto; line-height: 1.3; }
+    .noti-log-msg { line-height: 1.4; }
+    @keyframes logFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 0.75; transform: translateY(0); } }
   </style>
 </head>
 <body>

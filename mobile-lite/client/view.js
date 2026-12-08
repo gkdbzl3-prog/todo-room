@@ -354,6 +354,17 @@ function renderTodoItem(todo, { kind, countedToday = false, fromRoutine = false 
   return `<div class="${cls}" data-key="${esc(key)}"><button class="todo-cycle-btn ${status}" data-action="${cycleAction}" ${ref}></button><div class="todo-text">${esc(todo.text)}</div>${extra}<button class="todo-delete" data-action="${deleteAction}" ${ref}>×</button></div>`;
 }
 
+// 완수 알림 로그(원본에서 9/27에 뺀 ACTIVITY를 같은 마크업으로)
+function renderNoticeLog() {
+  if (!S.notices.length) return "";
+  return `<div class="noti-log"><div class="noti-log-title">ACTIVITY</div>${S.notices
+    .map(
+      (n) =>
+        `<div class="noti-log-item" data-key="noti-${esc(n.id)}"><span class="noti-log-icon">🎉</span><span class="noti-log-msg">${esc(n.message)}</span></div>`
+    )
+    .join("")}</div>`;
+}
+
 function renderToday(model) {
   const { visibleMembers, fallbackOtherMembers } = model;
   const memberCards = visibleMembers.map((m) => renderMemberCard(m)).join("");
@@ -418,7 +429,7 @@ ${
 <div class="me-nickname-display"><span class="me-avatar-inline">${esc(S.avatar)}</span>${esc(S.nickname)}</div>
 <div class="todo-input-row"><input data-k="todo-input" data-enter="add-daily" placeholder="오늘 할일 입력 (예: [집안일] 빨래)"><button class="btn-add" data-action="add-daily">추가</button></div>
 </div></section>
-<section class="member-panel"><h2>MEMBERS</h2><div class="member-list">${memberCards}${skeleton}</div></section>
+<section class="member-panel"><h2>MEMBERS</h2><div class="member-list">${memberCards}${skeleton}</div>${renderNoticeLog()}</section>
 <section class="my-panel my-panel-todos">
 <div class="todo-panel todo-panel-daily">
 <button type="button" class="todo-panel-star" data-action="event-open" aria-label="이벤트 편집">✴︎</button>

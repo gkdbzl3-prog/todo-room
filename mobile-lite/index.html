@@ -2851,6 +2851,14 @@ input:focus {
     .member-pick.current { border-color: #db3f24; }
     .member-pick-avatar { font-size: 24px; line-height: 1; }
     .member-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* 라이트 전용: 완수 알림 ACTIVITY 로그(원본이 9/27에 지운 App.css 그대로) */
+    .noti-log { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+    .noti-log-title { font-size: 10px; letter-spacing: 1.5px; font-weight: 800; opacity: 0.45; margin-bottom: 8px; }
+    .noti-log-item { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; font-size: 12px; opacity: 0.75; border-bottom: 1px solid rgba(255, 255, 255, 0.04); animation: logFadeIn 0.3s ease; }
+    .noti-log-item:last-child { border-bottom: none; }
+    .noti-log-icon { font-size: 13px; flex: 0 0 auto; line-height: 1.3; }
+    .noti-log-msg { line-height: 1.4; }
+    @keyframes logFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 0.75; transform: translateY(0); } }
   </style>
 </head>
 <body>
@@ -4586,6 +4594,7 @@ const S = {
   routineCarry: null, // 닉네임을 바꿀 때 새 루틴 문서로 옮겨 갈 기존 루틴
   moving: false,
   historyView: { date: null, data: null, weeklyData: null, autoLoaded: false },
+  notices: [], // 오늘 완수 알림 최근 3건(ACTIVITY)
   ui: {
     tomorrowOpen: false,
     eventOpen: false,
@@ -4943,7 +4952,7 @@ function roomRequest(withChallenges) {
   const docs = [];
   if (withChallenges) lists.push("challenges");
   else docs.push(`challenges/${S.uid}`);
-  return { lists, docs };
+  return { lists, docs, notices: S.dayKey };
 }
 
 async function sync() {
@@ -5006,9 +5015,44 @@ function applyRemote(res, withChallenges) {
   } else if (Object.prototype.hasOwnProperty.call(res.docs || {}, `challenges/${S.uid}`)) {
     S.remote.challengeDoc = res.docs[`challenges/${S.uid}`];
   }
+  if (Array.isArray(res.notices)) S.notices = mergeNotices(res.notices, S.notices);
   if (S.remote.daily) S.dailyReady = true;
   if (S.remote.daily && weeklyByKey[S.weekKey] && weeklyByKey[S.legacyKey]) S.membersReady = true;
   adoptOwnFromRemote();
+}
+
+/* ───────── 완수 알림 ─────────
+   원본이 9/27에 걷어낸 "완수 알림"을 라이트에만 되살렸다. 투두·주간·루틴을 완료로 넘기는
+   순간 "닉네임님이 '할 일'을(를) 완수하였습니다!"를 daily/<날짜>/notifications에 남기고,
+   멤버 목록 아래 ACTIVITY에 오늘 최근 3건을 보여 준다. */
+const NOTICE_LIMIT = 3;
+const noticeTime = (n) => (n && n.createdAt && typeof n.createdAt.seconds === "number" ? n.createdAt.seconds : 0);
+
+function topNotices(list) {
+  const seen = new Set();
+  return arr(list)
+    .filter((n) => n && n.id && typeof n.message === "string" && !seen.has(n.id) && seen.add(n.id))
+    .sort((a, b) => noticeTime(b) - noticeTime(a))
+    .slice(0, NOTICE_LIMIT);
+}
+
+// 서버 목록이 기준. 다만 내가 방금 남긴 알림이 읽기보다 늦게 저장됐으면(서버 목록보다 새것) 남겨 둔다.
+function mergeNotices(server, local) {
+  const newest = arr(server).reduce((m, n) => Math.max(m, noticeTime(n)), 0);
+  return topNotices([...arr(server), ...arr(local).filter((n) => noticeTime(n) > newest)]);
+}
+
+function notifyComplete(text, scope) {
+  const value = String(text ?? "").trim();
+  if (!S.confirmed || !value) return;
+  const day = S.dayKey;
+  api("api/notify", { uid: S.uid, nickname: S.nickname, day, text: value, scope })
+    .then((res) => {
+      if (day !== S.dayKey || !res.doc) return;
+      S.notices = topNotices([res.doc, ...S.notices]);
+      render();
+    })
+    .catch((error) => console.warn("notify failed", error));
 }
 
 // 멤버 카드 이월(projectMemberCarry)에 쓰는 지난 목록. 30일 넘게 안 온 멤버는
@@ -5440,6 +5484,7 @@ function checkDayChange() {
   S.historyView.autoLoaded = false;
   S.hist = { daily: [], weekly: [], key: "", at: 0 };
   S.remote = null;
+  S.notices = [];
   render();
   void sync();
 }
@@ -5823,6 +5868,17 @@ function renderTodoItem(todo, { kind, countedToday = false, fromRoutine = false 
   return `<div class="${cls}" data-key="${esc(key)}"><button class="todo-cycle-btn ${status}" data-action="${cycleAction}" ${ref}></button><div class="todo-text">${esc(todo.text)}</div>${extra}<button class="todo-delete" data-action="${deleteAction}" ${ref}>×</button></div>`;
 }
 
+// 완수 알림 로그(원본에서 9/27에 뺀 ACTIVITY를 같은 마크업으로)
+function renderNoticeLog() {
+  if (!S.notices.length) return "";
+  return `<div class="noti-log"><div class="noti-log-title">ACTIVITY</div>${S.notices
+    .map(
+      (n) =>
+        `<div class="noti-log-item" data-key="noti-${esc(n.id)}"><span class="noti-log-icon">🎉</span><span class="noti-log-msg">${esc(n.message)}</span></div>`
+    )
+    .join("")}</div>`;
+}
+
 function renderToday(model) {
   const { visibleMembers, fallbackOtherMembers } = model;
   const memberCards = visibleMembers.map((m) => renderMemberCard(m)).join("");
@@ -5887,7 +5943,7 @@ ${
 <div class="me-nickname-display"><span class="me-avatar-inline">${esc(S.avatar)}</span>${esc(S.nickname)}</div>
 <div class="todo-input-row"><input data-k="todo-input" data-enter="add-daily" placeholder="오늘 할일 입력 (예: [집안일] 빨래)"><button class="btn-add" data-action="add-daily">추가</button></div>
 </div></section>
-<section class="member-panel"><h2>MEMBERS</h2><div class="member-list">${memberCards}${skeleton}</div></section>
+<section class="member-panel"><h2>MEMBERS</h2><div class="member-list">${memberCards}${skeleton}</div>${renderNoticeLog()}</section>
 <section class="my-panel my-panel-todos">
 <div class="todo-panel todo-panel-daily">
 <button type="button" class="todo-panel-star" data-action="event-open" aria-label="이벤트 편집">✴︎</button>
@@ -6419,6 +6475,7 @@ function cycleTodo(kind, id) {
   if (!t) return;
   const from = todoStatus(t);
   const patch = cyclePatch(t);
+  if (patch.done) notifyComplete(t.text, kind);
   void mutate(kind, (todos) => mapById(todos, id, (x) => (todoStatus(x) === from ? { ...x, ...patch } : x)));
 }
 
@@ -6490,6 +6547,7 @@ const actions = {
     if (!it) return;
     const before = (it.noteState || {})[part];
     const target = !before ? "doing" : before === "doing" ? "done" : null;
+    if (target === "done") notifyComplete(part, "routine");
     const day = S.dayKey;
     void mutate("routine", (r) => ({
       ...r,
@@ -6624,6 +6682,7 @@ const actions = {
     if (parts.length) {
       // detail이 투두로 올라간 루틴은 부모를 누르면 조각이 전부 같이 완료/해제된다.
       const allDone = parts.every((p) => (it.noteState || {})[p] === "done");
+      if (!allDone) notifyComplete(it.text, "routine");
       void mutate("routine", (r) => ({
         ...r,
         doneDate: day,
@@ -6641,6 +6700,7 @@ const actions = {
     }
     const from = todoStatus(it);
     const patch = cyclePatch(it);
+    if (patch.done) notifyComplete(it.text, "routine");
     void mutate("routine", (r) => ({
       ...r,
       doneDate: day,

@@ -10,6 +10,9 @@
                        같은 닉네임의 다른 uid 문서, 주간 legacy 키, historyDates도
                        원본과 똑같이 함께 쓴다.
 - POST /api/presence : 오늘 daily 문서에 "지금 와 있다"를 남긴다(todos는 건드리지 않음).
+- POST /api/notify   : 완수 알림 한 건을 daily/<날짜>/notifications에 남긴다.
+                       (원본이 9/27에 뺀 "완수 알림"을 라이트에만 되살렸다. 읽기는
+                       /api/batch의 notices로 최근 3건을 받는다.)
 
 환경 변수
 - TODO_ROOM_PROJECT_ID : Firestore 프로젝트 id (기본 todo-room-dfb69)
@@ -52,10 +55,17 @@ UUID_RE = re.compile(
 )
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$")
 PRECONDITION_STATUSES = {"FAILED_PRECONDITION", "ALREADY_EXISTS", "NOT_FOUND", "ABORTED"}
+NOTICE_LIMIT = 3  # 원본 ACTIVITY 로그처럼 최근 3건만 보여 준다.
+NOTICE_SUFFIX = {"daily": "", "weekly": " (주간)", "routine": " (루틴)"}
+NOTICE_TEXT_MAX = 500
 
 
 class Conflict(Exception):
     pass
+
+
+class Timestamp(str):
+    """to_fs_value가 문자열 대신 timestampValue로 보내도록 표시한 RFC3339 시각."""
 
 
 def _session():
@@ -127,6 +137,8 @@ def from_fs_value(val):
 def to_fs_value(val):
     if val is None:
         return {"nullValue": None}
+    if isinstance(val, Timestamp):
+        return {"timestampValue": str(val)}
     if isinstance(val, bool):
         return {"booleanValue": val}
     if isinstance(val, int):
@@ -201,6 +213,32 @@ def fs_write(doc_path, fields, expect=None, mask=None, stamp=True):
     return from_fs_doc(r.json())
 
 
+def fs_create(col_path, fields):
+    """자동 id로 새 문서를 만든다(원본의 addDoc)."""
+    r = _session().post(doc_url(col_path), json={"fields": {k: to_fs_value(v) for k, v in fields.items()}},
+                        timeout=TIMEOUT)
+    r.raise_for_status()
+    return from_fs_doc(r.json())
+
+
+def fs_recent(parent_path, collection_id, field, limit):
+    """parent 아래 collection에서 field 내림차순으로 limit건(원본 orderBy desc + limit)."""
+    query = {
+        "structuredQuery": {
+            "from": [{"collectionId": collection_id}],
+            "orderBy": [{"field": {"fieldPath": field}, "direction": "DESCENDING"}],
+            "limit": limit,
+        }
+    }
+    r = _session().post(doc_url(parent_path) + ":runQuery", json=query, timeout=TIMEOUT)
+    r.raise_for_status()
+    return [from_fs_doc(row["document"]) for row in r.json() if isinstance(row, dict) and row.get("document")]
+
+
+def notices_path(day):
+    return f"daily/{day}/notifications"
+
+
 def read_list(path, cached=False):
     if cached:
         with _history_lock:
@@ -271,13 +309,24 @@ def batch():
     if any(not COLLECTION_RE.match(p) for p in lists + history) or any(not DOC_RE.match(p) for p in docs):
         return bad("bad_path")
 
+    notices = body.get("notices")
+    if notices is not None and not valid_date(notices):
+        return bad("bad_path")
+
     tasks = [("lists", p, _pool.submit(read_list, p)) for p in lists]
     tasks += [("lists", p, _pool.submit(read_list, p, True)) for p in history]
     tasks += [("docs", p, _pool.submit(fs_get, p)) for p in docs]
+    if notices is not None:
+        tasks.append(("notices", notices_path(notices),
+                      _pool.submit(fs_recent, f"daily/{notices}", "notifications", "createdAt", NOTICE_LIMIT)))
     out = {"ok": True, "lists": {}, "docs": {}, "errors": []}
     for group, path, fut in tasks:
         try:
-            out[group][path] = fut.result(timeout=TIMEOUT * 3)
+            result = fut.result(timeout=TIMEOUT * 3)
+            if group == "notices":
+                out["notices"] = result
+            else:
+                out[group][path] = result
         except Exception as exc:  # 한 경로가 실패해도 나머지는 돌려준다.
             out["errors"].append({"path": path, "error": str(exc)[:200]})
     out["ok"] = not out["errors"]
@@ -391,6 +440,25 @@ def presence():
         fs_write(f"historyDates/{day}", {"date": day}, stamp=False)
     except requests.RequestException as exc:
         return bad(f"presence_failed: {exc}"[:200], 502)
+    return jsonify(ok=True, doc=doc)
+
+
+@app.post("/api/notify")
+def notify():
+    """원본 완수 알림: "닉네임님이 '할 일'을(를) 완수하였습니다!" (+ (주간)/(루틴))."""
+    body = request.get_json(force=True, silent=True) or {}
+    uid, day, scope = body.get("uid"), body.get("day"), body.get("scope")
+    nickname = normalize_nickname(body.get("nickname"))
+    text = body.get("text") if isinstance(body.get("text"), str) else ""
+    if not valid_id(uid) or not nickname or not valid_date(day):
+        return bad("bad_request")
+    if scope not in NOTICE_SUFFIX or not text.strip() or len(text) > NOTICE_TEXT_MAX:
+        return bad("bad_value")
+    message = f"{nickname}님이 '{text}'을(를) 완수하였습니다!{NOTICE_SUFFIX[scope]}"
+    try:
+        doc = fs_create(notices_path(day), {"message": message, "createdAt": Timestamp(now_iso())})
+    except requests.RequestException as exc:
+        return bad(f"notify_failed: {exc}"[:200], 502)
     return jsonify(ok=True, doc=doc)
 
 

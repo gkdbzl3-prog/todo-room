@@ -31,6 +31,7 @@ function cycleTodo(kind, id) {
   if (!t) return;
   const from = todoStatus(t);
   const patch = cyclePatch(t);
+  if (patch.done) notifyComplete(t.text, kind);
   void mutate(kind, (todos) => mapById(todos, id, (x) => (todoStatus(x) === from ? { ...x, ...patch } : x)));
 }
 
@@ -102,6 +103,7 @@ const actions = {
     if (!it) return;
     const before = (it.noteState || {})[part];
     const target = !before ? "doing" : before === "doing" ? "done" : null;
+    if (target === "done") notifyComplete(part, "routine");
     const day = S.dayKey;
     void mutate("routine", (r) => ({
       ...r,
@@ -236,6 +238,7 @@ const actions = {
     if (parts.length) {
       // detail이 투두로 올라간 루틴은 부모를 누르면 조각이 전부 같이 완료/해제된다.
       const allDone = parts.every((p) => (it.noteState || {})[p] === "done");
+      if (!allDone) notifyComplete(it.text, "routine");
       void mutate("routine", (r) => ({
         ...r,
         doneDate: day,
@@ -253,6 +256,7 @@ const actions = {
     }
     const from = todoStatus(it);
     const patch = cyclePatch(it);
+    if (patch.done) notifyComplete(it.text, "routine");
     void mutate("routine", (r) => ({
       ...r,
       doneDate: day,
