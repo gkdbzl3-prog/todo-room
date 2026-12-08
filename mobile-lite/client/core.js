@@ -1125,62 +1125,16 @@ function checkDayChange() {
    그날 칸이 저절로 채워진다. 달이 바뀌면 지난달 칸은 기록 탭으로 가고, 해빗 목록은 그대로
    새 달의 빈 칸으로 이어진다. 문서: habits/nick_<닉네임>
      { habits: [{id, name}], months: { "YYYY-MM": { habits: [{id, name}], done: { id: [일, ...] } } } } */
-const habitKey = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-const monthOf = (dayKey) => dayKey.slice(0, 7);
-const dayOf = (dayKey) => Number(dayKey.slice(8, 10));
-
-function daysInMonth(ym) {
-  const [y, m] = ym.split("-").map(Number);
-  return new Date(y, m, 0).getDate();
-}
-
-// 키 순서와 상관없이 같은 값인지(서버가 돌려주는 맵 순서가 달라도 저장을 반복하지 않게).
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-const habitSnapshot = (habits) => habits.map((h) => ({ id: String(h.id), name: String(h.name ?? "") }));
-
-// 순수 함수: ym의 day 칸을 names(완료한 항목 이름들)에 맞춘다. fillOnly면 채우기만 한다.
-// 이번 달(currentYm) 칸은 현재 해빗 목록을 그대로 따르고, 지난달은 그달에 남긴 목록을 지킨다.
-function applyHabitCells(value, { ym, day, names, currentYm, fillOnly = false }) {
-  const habits = arr(value.habits).filter((h) => h && h.id != null);
-  const months = { ...(value.months || {}) };
-  const prev = months[ym] && typeof months[ym] === "object" ? months[ym] : null;
-  const isCurrent = ym === currentYm;
-  const listed = isCurrent || !prev ? habitSnapshot(habits) : habitSnapshot(arr(prev.habits));
-  const done = {};
-  const prevDone = prev && prev.done && typeof prev.done === "object" ? prev.done : {};
-  listed.forEach((h) => {
-    const days = new Set(arr(prevDone[h.id]).map(Number).filter((d) => d >= 1 && d <= 31));
-    if (day) {
-      if (names.has(habitKey(h.name))) days.add(day);
-      else if (!fillOnly) days.delete(day);
-    }
-    if (days.size) done[h.id] = [...days].sort((a, b) => a - b);
-  });
-  months[ym] = { habits: listed, done };
-  return { habits: habitSnapshot(habits), months };
-}
+// 해빗 규칙(칸 채우기·이름 비교 등)은 웹사이트와 같이 쓰는 src/habits.js에 있다.
 
 // 오늘 완료한 항목 이름: 루틴(오늘 기준으로 넘어간 것만, off 제외) + 오늘의 TO-DO
 function habitDoneNamesToday() {
-  const names = new Set();
   const r = cur("routine");
-  if ((r.doneDate || "") === S.dayKey) {
-    r.items.forEach((it) => {
-      if (!it.off && isRoutineItemDone(it)) names.add(habitKey(it.text));
-    });
-  }
-  cur("daily").forEach((t) => {
-    if (t && t.done) names.add(habitKey(t.text));
+  return habitDoneNames({
+    routineItems: (r.doneDate || "") === S.dayKey ? r.items : [],
+    dailyTodos: cur("daily"),
+    isRoutineDone: isRoutineItemDone,
   });
-  names.delete("");
-  return names;
 }
 
 function habitsReady() {

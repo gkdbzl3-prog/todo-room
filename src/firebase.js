@@ -19,6 +19,7 @@ import {
   limit,
   arrayUnion,
   arrayRemove,
+  runTransaction,
 } from "firebase/firestore";
 
 const firebaseConfig = {
@@ -66,4 +67,5 @@ export {
   limit,
   arrayUnion,
   arrayRemove,
+  runTransaction,
 };

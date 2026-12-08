@@ -26,6 +26,7 @@ import {
   limit,
   arrayUnion,
   arrayRemove,
+  runTransaction,
 } from "./firebase";
 import "./App.css";
 import {
@@ -84,6 +85,21 @@ import { buildCarryMerge, pickCarrySource, resetTodosForNewDay } from "./dailyCa
 import { mergeWeeklyForNewWeek, sameWeeklyTodos } from "./weeklyKeep";
 import { buildCertList } from "./todayCertList";
 import { projectMemberCarry } from "./memberCarry.js";
+import {
+  addHabit,
+  applyHabitCells,
+  cleanHabitName,
+  dayOf,
+  daysInMonth,
+  habitDoneNames,
+  habitKey,
+  monthOf,
+  normalizeHabitsDoc,
+  pastHabitMonths,
+  removeHabit,
+  renameHabit,
+  stableJson,
+} from "./habits.js";
 /* ── 유틸 ── */
 // 새벽 2시 기준: 2시 이전이면 전날로 취급
 function getEffectiveDate() {
@@ -868,6 +884,10 @@ const routineCol = () => "routines";
 const eventsCol = () => "events";
 const challengesCol = () => "challenges";
 const tomorrowCol = () => "tomorrows";
+// 완수 알림(오늘 날짜 아래). mobile-lite도 같은 곳에 같은 모양으로 남긴다.
+const notiCol = (date) => `daily/${date}/notifications`;
+// 해빗 문서. 루틴처럼 닉네임 기준 id(nick_<닉네임>)라 mobile-lite와 같은 문서를 본다.
+const habitsCol = () => "habits";
 
 /* ── 루틴 상수 ── */
 const ROUTINE_SECTIONS = [
@@ -1097,6 +1117,26 @@ export default function App() {
     [memberSnapshotCacheKey]
   );
   const [quizConfig, setQuizConfig] = useState(null);
+  // 완수 알림: 오늘 최근 3건. 날짜가 바뀌면 이전 날 것은 보이지 않게 날짜와 함께 둔다.
+  const [notices, setNotices] = useState({ day: "", list: [] });
+  // 해빗 문서(닉네임 기준). 다른 닉네임의 값이 잠깐이라도 섞이지 않게 문서 id와 함께 둔다.
+  const [habitsState, setHabitsState] = useState({ docId: "", value: null });
+  // 루틴 날짜 넘김 때 잡아 둔 '지난날 끝낸 루틴'(그날 칸을 채우기만 한다).
+  const pendingHabitCaptureRef = useRef([]);
+  const habitsServerRef = useRef({ docId: "", value: null });
+  const habitsSaveChainRef = useRef(Promise.resolve());
+  const myHabits = habitsState.docId === routineDocId ? habitsState.value : null;
+  const [habitInput, setHabitInput] = useState("");
+  const [habitEditing, setHabitEditing] = useState(null); // { id, name }
+  const [habitHistoryMonth, setHabitHistoryMonth] = useState(null);
+
+  // 루틴 날짜 넘김 직전: 지난날 끝낸 루틴을 그날 해빗 칸에 남기려고 잡아 둔다
+  // (다른 기기·라이트에서 끝낸 경우 포함). 해빗 문서가 도착하면 아래 효과가 채운다.
+  const captureHabitDay = (items, doneDate) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(doneDate || "") || doneDate >= currentDayKey) return;
+    const names = habitDoneNames({ routineItems: items, isRoutineDone: isRoutineItemDone });
+    if (names.size) pendingHabitCaptureRef.current.push({ dayKey: doneDate, names });
+  };
 
   // (위클리 항상 표시)
 
@@ -1564,6 +1604,7 @@ export default function App() {
   useEffect(() => {
     if (!routineStorageKey) return;
     const stored = loadStoredRoutine(routineStorageKey);
+    if (stored.doneDate && stored.doneDate !== currentDayKey) captureHabitDay(stored.items, stored.doneDate);
     const sameStorageKey = previousRoutineStorageKeyRef.current === routineStorageKey;
     const next = getRoutineForStorageLoad({
       stored,
@@ -1667,6 +1708,7 @@ export default function App() {
       }
       const data = snap.data() || {};
       const items = Array.isArray(data.items) ? data.items : [];
+      if ((data.doneDate || "") !== currentDayKey) captureHabitDay(items, data.doneDate || "");
       const { items: rolled, changed } = rolloverRoutineDone(items, data.doneDate || "", currentDayKey);
       const next = { items: rolled, doneDate: currentDayKey };
       setMyRoutine(next);
@@ -1683,6 +1725,161 @@ export default function App() {
     if (!routineStorageKey) return;
     saveStoredRoutine(routineStorageKey, myRoutine);
   }, [routineStorageKey, myRoutine]);
+
+  /* ── 완수 알림: 오늘 최근 3건 구독 ── */
+  useEffect(() => {
+    if (!nicknameConfirmed) return;
+    const day = currentDayKey;
+    const unsub = onSnapshot(
+      query(collection(db, notiCol(day)), orderBy("createdAt", "desc"), limit(3)),
+      (snap) => {
+        const list = [];
+        snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+        setNotices({ day, list });
+      },
+      (error) => {
+        console.error("Failed to subscribe notifications", error);
+      }
+    );
+    return () => unsub();
+  }, [nicknameConfirmed, currentDayKey]);
+
+  const notifyComplete = (text, suffix = "") => {
+    if (!nicknameConfirmed || !text) return;
+    void Promise.resolve(
+      writeAddDoc(collection(db, notiCol(currentDayKey)), {
+        message: `${nickname}님이 '${text}'을(를) 완수하였습니다!${suffix}`,
+        createdAt: serverTimestamp(),
+      })
+    ).catch((error) => {
+      console.error("Failed to write notification", error);
+    });
+  };
+
+  /* ── 해빗 문서 구독(라이트와 같은 문서) ── */
+  useEffect(() => {
+    if (!nicknameConfirmed || !routineDocId) return;
+    const docId = routineDocId;
+    const unsub = onSnapshot(
+      doc(db, habitsCol(), docId),
+      (snap) => {
+        const value = normalizeHabitsDoc(snap.exists() ? snap.data() : null);
+        habitsServerRef.current = { docId, value };
+        setHabitsState({ docId, value });
+      },
+      (error) => {
+        console.error("Failed to subscribe habits", error);
+      }
+    );
+    return () => unsub();
+  }, [routineDocId, nicknameConfirmed]);
+
+  // 해빗 저장: 서버의 최신 문서를 읽어 그 위에 fn을 적용한다(트랜잭션). 라이트나 다른 기기가
+  // 그 사이 바꿨어도 그 변경을 덮지 않는다. 화면에는 바로 반영하고, 실패하면 서버 값으로 되돌린다.
+  const updateHabits = (fn) => {
+    const docId = routineDocId;
+    if (!nicknameConfirmed || !docId || habitsState.docId !== docId || !habitsState.value) {
+      return Promise.resolve(false);
+    }
+    setHabitsState((prev) => (prev.docId === docId && prev.value ? { docId, value: fn(prev.value) } : prev));
+    if (!canWriteRemote()) return Promise.resolve(true);
+    const ref = doc(db, habitsCol(), docId);
+    const profile = { nickname, avatar };
+    const run = () =>
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const current = normalizeHabitsDoc(snap.exists() ? snap.data() : null);
+        const next = fn(current);
+        if (stableJson(next) === stableJson(current)) return false;
+        tx.set(ref, {
+          ...profile,
+          habits: next.habits,
+          months: next.months,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      });
+    const job = habitsSaveChainRef.current.then(run, run).catch((error) => {
+      console.error("Failed to save habits", error);
+      const server = habitsServerRef.current;
+      if (server.docId === docId && server.value) setHabitsState(server);
+      return false;
+    });
+    habitsSaveChainRef.current = job;
+    return job;
+  };
+
+  // 오늘 완료한 항목 이름(루틴은 오늘 기준으로 넘어간 뒤에만)
+  const habitTodayNames = useMemo(
+    () =>
+      habitDoneNames({
+        routineItems: myRoutine.doneDate === currentDayKey ? myRoutine.items : [],
+        dailyTodos: myDaily,
+        isRoutineDone: isRoutineItemDone,
+      }),
+    [myRoutine, myDaily, currentDayKey]
+  );
+  // 칸을 저절로 맞춰도 되는 때: 해빗·루틴·오늘 목록이 모두 도착했고 루틴 날짜 넘김이 끝났다.
+  const habitsAutoReady =
+    !!myHabits &&
+    routineReady &&
+    dailyReady &&
+    (!(myRoutine.items || []).length || myRoutine.doneDate === currentDayKey);
+
+  const habitTodayOptions = (ready = habitsAutoReady) => ({
+    ym: monthOf(currentDayKey),
+    day: ready ? dayOf(currentDayKey) : 0,
+    names: habitTodayNames,
+    currentYm: monthOf(currentDayKey),
+  });
+
+  // 오늘 칸을 실제 완료 상태에 맞춘다(채우기·비우기 모두 자동). 달이 바뀌면 새 달 칸도 여기서 생긴다.
+  useEffect(() => {
+    if (!habitsAutoReady) return;
+    const captures = pendingHabitCaptureRef.current;
+    pendingHabitCaptureRef.current = [];
+    if (!myHabits.habits.length && !Object.keys(myHabits.months).length) return;
+    captures.forEach(({ dayKey, names }) => {
+      const opts = { ym: monthOf(dayKey), day: dayOf(dayKey), names, currentYm: monthOf(currentDayKey), fillOnly: true };
+      if (stableJson(applyHabitCells(myHabits, opts)) !== stableJson(myHabits)) {
+        void updateHabits((v) => applyHabitCells(v, opts));
+      }
+    });
+    const opts = habitTodayOptions(true);
+    if (stableJson(applyHabitCells(myHabits, opts)) === stableJson(myHabits)) return;
+    // 서버 문서를 고치는 게 본래 일이고, 화면 값도 같은 결과로 바로 맞춰 둔다(값이 같아지면 멈춘다).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void updateHabits((v) => applyHabitCells(v, opts));
+  }, [habitsAutoReady, myHabits, habitTodayNames, currentDayKey]);
+
+  // 해빗 목록을 바꾸는 조작(추가·이름 고치기·지우기): 이번 달 칸과 오늘 칸도 함께 맞춘다.
+  const changeHabitList = (fn) => {
+    const opts = habitTodayOptions();
+    return updateHabits((v) => applyHabitCells({ ...v, habits: fn(v.habits) }, opts));
+  };
+
+  const addHabitByName = (raw) => {
+    const name = cleanHabitName(raw);
+    if (!name) return;
+    const id = `h${Date.now()}`;
+    setHabitInput("");
+    void changeHabitList((habits) => addHabit(habits, { id, name }));
+  };
+
+  const saveHabitEdit = () => {
+    if (!habitEditing) return;
+    const { id } = habitEditing;
+    const name = cleanHabitName(habitEditing.name);
+    setHabitEditing(null);
+    if (!name) return;
+    void changeHabitList((habits) => renameHabit(habits, id, name));
+  };
+
+  const deleteHabit = (habit) => {
+    if (!window.confirm(`'${habit.name}' 해빗을 지울까요? 이번 달 칸도 함께 지워져요.`)) return;
+    if (habitEditing && String(habitEditing.id) === String(habit.id)) setHabitEditing(null);
+    void changeHabitList((habits) => removeHabit(habits, habit.id));
+  };
 
   const addRoutine = () => {
     const text = routineText.trim();
@@ -1739,6 +1936,7 @@ export default function App() {
         return { ...it, started: false, done: false, completedAt: null };
       }),
     };
+    if (completedItem) notifyComplete(completedItem.text, " (루틴)");
     setMyRoutine(next);
     syncMyRoutine(next);
   };
@@ -1770,6 +1968,7 @@ export default function App() {
         };
       }),
     };
+    if (completedText) notifyComplete(completedText, " (루틴)");
     setMyRoutine(next);
     syncMyRoutine(next);
   };
@@ -2715,6 +2914,8 @@ export default function App() {
 
   /* ── 투두 3단계 순환: 진행 전 → 진행중 → 완료 ── */
   const cycleDaily = (id) => {
+    const target = myDailyRef.current.find((t) => t.id === id);
+    if (target && target.started && !target.done) notifyComplete(target.text);
     const next = myDailyRef.current.map((t) => {
       if (t.id !== id) return t;
       // 진행 전 → 진행중
@@ -2878,6 +3079,8 @@ export default function App() {
   };
 
   const cycleWeekly = (id) => {
+    const target = myWeekly.find((t) => t.id === id);
+    if (target && target.started && !target.done) notifyComplete(target.text, " (주간)");
     const next = myWeekly.map((t) => {
       if (t.id !== id) return t;
       if (!t.started && !t.done) return { ...t, started: true };
@@ -3725,6 +3928,12 @@ export default function App() {
           챌린지
         </button>
         <button
+          className={`tab-btn ${tab === "habit" ? "active" : ""}`}
+          onClick={() => setTab("habit")}
+        >
+          해빗
+        </button>
+        <button
           className={`tab-btn ${tab === "quiz" ? "active" : ""}`}
           onClick={() => setTab("quiz")}
         >
@@ -3793,6 +4002,17 @@ export default function App() {
                 </>
               )}
             </div>
+            {notices.day === currentDayKey && notices.list.length > 0 && (
+              <div className="noti-log">
+                <div className="noti-log-title">ACTIVITY</div>
+                {notices.list.map((note) => (
+                  <div key={note.id} className="noti-log-item">
+                    <span className="noti-log-icon">🎉</span>
+                    <span className="noti-log-msg">{note.message}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* 내 투두 목록 */}
@@ -4023,6 +4243,21 @@ export default function App() {
           onDeleteItem={deleteChallengeItem}
           onSetCover={setChallengeCover}
         />
+      ) : tab === "habit" ? (
+        <HabitPanel
+          habits={myHabits}
+          currentDayKey={currentDayKey}
+          routineItems={myRoutine.items || []}
+          input={habitInput}
+          onInput={setHabitInput}
+          onAdd={addHabitByName}
+          editing={habitEditing}
+          onEditStart={(habit) => setHabitEditing({ id: habit.id, name: habit.name })}
+          onEditChange={(name) => setHabitEditing((cur) => (cur ? { ...cur, name } : cur))}
+          onEditSave={saveHabitEdit}
+          onEditCancel={() => setHabitEditing(null)}
+          onDelete={deleteHabit}
+        />
       ) : tab === "quiz" ? (
         <Suspense
           fallback={
@@ -4060,13 +4295,21 @@ export default function App() {
           )}
         </Suspense>
       ) : (
-        <HistoryPanel
-          dates={historyDates}
-          selectedDate={selectedDate}
-          data={historyData}
-          weeklyData={historyWeeklyData}
-          onSelect={loadHistory}
-        />
+        <>
+          <HabitHistory
+            habits={myHabits}
+            currentDayKey={currentDayKey}
+            openMonth={habitHistoryMonth}
+            onToggleMonth={(ym) => setHabitHistoryMonth((cur) => (cur === ym ? null : ym))}
+          />
+          <HistoryPanel
+            dates={historyDates}
+            selectedDate={selectedDate}
+            data={historyData}
+            weeklyData={historyWeeklyData}
+            onSelect={loadHistory}
+          />
+        </>
       )}
 
     </main >
@@ -5347,6 +5590,202 @@ function MiniTodoList({ todos }) {
 }
 
 /* ─────────────── HistoryPanel ─────────────── */
+/* ── 해빗: 해빗마다 한 달 칸 ── */
+function habitMonthLabel(ym, currentDayKey) {
+  const [y, m] = ym.split("-");
+  return y === currentDayKey.slice(0, 4) ? `${Number(m)}월` : `${y}년 ${Number(m)}월`;
+}
+
+function HabitCells({ doneDays, ym, todayDay }) {
+  const total = daysInMonth(ym);
+  const filled = new Set((doneDays || []).map(Number));
+  const cells = [];
+  for (let d = 1; d <= total; d += 1) {
+    let cls = "habit-cell";
+    if (filled.has(d)) cls += " done";
+    if (d === todayDay) cls += " today";
+    else if (todayDay && d > todayDay) cls += " future";
+    cells.push(
+      <span key={d} className={cls}>
+        {d}
+      </span>
+    );
+  }
+  return (
+    <div className="habit-cells" aria-hidden="true">
+      {cells}
+    </div>
+  );
+}
+
+function HabitRow({ habit, monthDone, ym, todayDay, editable, editing, onEditStart, onEditChange, onEditSave, onEditCancel, onDelete }) {
+  const id = String(habit.id);
+  const days = Array.isArray(monthDone[id]) ? monthDone[id] : [];
+  const isEditing = editable && editing && String(editing.id) === id;
+  return (
+    <div className="habit-row">
+      <div className="habit-head">
+        {isEditing ? (
+          <>
+            <input
+              className="habit-edit-input"
+              value={editing.name}
+              autoFocus
+              aria-label="해빗 이름"
+              onChange={(e) => onEditChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Enter") onEditSave();
+                if (e.key === "Escape") onEditCancel();
+              }}
+            />
+            <button type="button" className="btn-small" onClick={onEditSave}>
+              저장
+            </button>
+          </>
+        ) : (
+          <span className="habit-name">{habit.name}</span>
+        )}
+        <span className="habit-count">
+          {days.length}/{daysInMonth(ym)}
+        </span>
+        {editable && !isEditing && (
+          <>
+            <button type="button" className="habit-icon-btn" onClick={() => onEditStart(habit)} aria-label="이름 고치기">
+              ✎
+            </button>
+            <button type="button" className="todo-delete" onClick={() => onDelete(habit)} aria-label="해빗 삭제">
+              ×
+            </button>
+          </>
+        )}
+      </div>
+      <HabitCells doneDays={days} ym={ym} todayDay={todayDay} />
+    </div>
+  );
+}
+
+function HabitPanel({
+  habits,
+  currentDayKey,
+  routineItems,
+  input,
+  onInput,
+  onAdd,
+  editing,
+  onEditStart,
+  onEditChange,
+  onEditSave,
+  onEditCancel,
+  onDelete,
+}) {
+  const ym = monthOf(currentDayKey);
+  const list = habits?.habits || [];
+  const monthDone = habits?.months?.[ym]?.done || {};
+  const habitNames = new Set(list.map((h) => habitKey(h.name)));
+  const routineNames = [];
+  routineItems.forEach((it) => {
+    const text = String(it?.text ?? "").trim();
+    if (text && !routineNames.some((n) => habitKey(n) === habitKey(text))) routineNames.push(text);
+  });
+  return (
+    <div className="habit-page">
+      <div className="todo-panel habit-panel">
+        <h2>
+          해빗 <span className="count-badge">{habitMonthLabel(ym, currentDayKey)}</span>
+        </h2>
+        <p className="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요.</p>
+        <div className="habit-input-row">
+          <select
+            className="routine-section-select habit-routine-select"
+            value=""
+            aria-label="루틴에서 고르기"
+            onChange={(e) => {
+              if (e.target.value) onInput(e.target.value);
+            }}
+          >
+            <option value="">루틴 ▾</option>
+            {routineNames.map((n) => (
+              <option key={n} value={n} disabled={habitNames.has(habitKey(n))}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <input
+            value={input}
+            placeholder="해빗 이름 (루틴 항목)"
+            onChange={(e) => onInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter") onAdd(input);
+            }}
+          />
+          <button className="btn-add" onClick={() => onAdd(input)}>
+            추가
+          </button>
+        </div>
+        {!habits ? (
+          <div className="member-loading">
+            <div className="member-loading-card" />
+          </div>
+        ) : list.length === 0 ? (
+          <div className="empty">아직 해빗이 없어요. 루틴 항목 이름을 적거나 골라서 추가해 보세요.</div>
+        ) : (
+          <div className="habit-list">
+            {list.map((h) => (
+              <HabitRow
+                key={`${ym}-${h.id}`}
+                habit={h}
+                monthDone={monthDone}
+                ym={ym}
+                todayDay={dayOf(currentDayKey)}
+                editable
+                editing={editing}
+                onEditStart={onEditStart}
+                onEditChange={onEditChange}
+                onEditSave={onEditSave}
+                onEditCancel={onEditCancel}
+                onDelete={onDelete}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// 기록 탭: 지난달 해빗 칸(달이 바뀌면 이쪽으로 넘어온다). 읽기만 한다.
+function HabitHistory({ habits, currentDayKey, openMonth, onToggleMonth }) {
+  const months = habits?.months || {};
+  const past = pastHabitMonths(months, monthOf(currentDayKey));
+  if (!past.length) return null;
+  const open = past.includes(openMonth) ? openMonth : null;
+  return (
+    <div className="history-panel habit-history-panel">
+      <h2>지난 해빗</h2>
+      <div className="history-dates">
+        {past.map((ym) => (
+          <button
+            key={ym}
+            className={`history-date-btn ${open === ym ? "active" : ""}`}
+            onClick={() => onToggleMonth(ym)}
+          >
+            {habitMonthLabel(ym, currentDayKey)}
+          </button>
+        ))}
+      </div>
+      {open && (
+        <div className="habit-list habit-history-list">
+          {(months[open].habits || []).map((h) => (
+            <HabitRow key={`${open}-${h.id}`} habit={h} monthDone={months[open].done || {}} ym={open} todayDay={0} editable={false} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function HistoryPanel({ dates, selectedDate, data, weeklyData, onSelect }) {
   const mergedMembers = (() => {
     const map = new Map();

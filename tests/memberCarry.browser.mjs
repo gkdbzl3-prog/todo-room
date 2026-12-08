@@ -68,6 +68,12 @@ export async function setDoc(ref, payload, options) {
 }
 export async function deleteDoc(ref) { writes.push(ref); }
 export async function addDoc(ref, payload) { return setDoc({...ref, id: "added"}, payload); }
+export async function runTransaction(_, fn) {
+  const pending = [];
+  const result = await fn({ get: async ref => snapshot(ref), set: (ref, payload, options) => { pending.push([ref, payload, options]); } });
+  for (const [ref, payload, options] of pending) await setDoc(ref, payload, options);
+  return result;
+}
 window.__fixture = { writes, replace(path, rows) { data.set(path, rows); emit(path); } };
 `;
 

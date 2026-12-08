@@ -69,13 +69,11 @@ const actions = {
 
   /* ── 해빗(라이트 전용) ── */
   "add-habit"() {
-    const name = readInput("habit-input").trim().replace(/\s+/g, " ");
+    const name = cleanHabitName(readInput("habit-input"));
     if (!name) return;
     clearInput("habit-input");
     const id = `h${newId()}`;
-    void mutateHabitList((habits) =>
-      habits.some((h) => habitKey(h.name) === habitKey(name)) ? habits : [...habits, { id, name }]
-    );
+    void mutateHabitList((habits) => addHabit(habits, { id, name }));
   },
   "habit-edit"(el) {
     S.ui.habitEditing = el.dataset.id;
@@ -88,17 +86,13 @@ const actions = {
   },
   "habit-save"(el) {
     const id = el.dataset.id;
-    const name = readInput(`habit-edit-${id}`).trim().replace(/\s+/g, " ");
+    const name = cleanHabitName(readInput(`habit-edit-${id}`));
     S.ui.habitEditing = null;
     if (!name) {
       render();
       return;
     }
-    void mutateHabitList((habits) =>
-      habits.some((h) => !sameStr(h.id, id) && habitKey(h.name) === habitKey(name))
-        ? habits
-        : habits.map((h) => (sameStr(h.id, id) ? { ...h, name } : h))
-    );
+    void mutateHabitList((habits) => renameHabit(habits, id, name));
   },
   "habit-delete"(el) {
     const id = el.dataset.id;
@@ -106,7 +100,7 @@ const actions = {
     if (!h) return;
     if (!window.confirm(`'${h.name}' 해빗을 지울까요? 이번 달 칸도 함께 지워져요.`)) return;
     if (sameStr(S.ui.habitEditing, id)) S.ui.habitEditing = null;
-    void mutateHabitList((habits) => habits.filter((x) => !sameStr(x.id, id)));
+    void mutateHabitList((habits) => removeHabit(habits, id));
   },
   "habit-month"(el) {
     S.ui.habitMonth = S.ui.habitMonth === el.dataset.v ? null : el.dataset.v;

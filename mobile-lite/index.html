@@ -2854,6 +2854,37 @@ input:focus {
   white-space: nowrap;
 }
 
+/* ─── 완수 알림 ACTIVITY (MEMBERS 아래, 오늘 최근 3건) ─── */
+.noti-log { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.noti-log-title { font-size: 10px; letter-spacing: 1.5px; font-weight: 800; opacity: 0.45; margin-bottom: 8px; }
+.noti-log-item { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; font-size: 12px; opacity: 0.75; border-bottom: 1px solid rgba(255, 255, 255, 0.04); animation: logFadeIn 0.3s ease; }
+.noti-log-item:last-child { border-bottom: none; }
+.noti-log-icon { font-size: 13px; flex: 0 0 auto; line-height: 1.3; }
+.noti-log-msg { line-height: 1.4; }
+@keyframes logFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 0.75; transform: translateY(0); } }
+
+/* ─── 해빗 탭: 해빗마다 한 달 칸 (mobile-lite와 같은 모양) ─── */
+.habit-page { max-width: 600px; margin: 0 auto; }
+.habit-input-row { display: flex; gap: 6px; margin-bottom: 14px; }
+.habit-input-row input { flex: 1 1 0; min-width: 0; }
+.habit-routine-select { width: 84px; }
+.habit-list { display: flex; flex-direction: column; gap: 12px; }
+.habit-row { padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.habit-row:last-child { padding-bottom: 0; border-bottom: none; }
+.habit-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-height: 26px; }
+.habit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; }
+.habit-count { flex: 0 0 auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.habit-icon-btn { flex: 0 0 auto; border: none; background: transparent; color: rgba(255, 255, 255, 0.45); font-size: 13px; padding: 2px 4px; cursor: pointer; line-height: 1; }
+.habit-edit-input { flex: 1 1 0; min-width: 0; padding: 6px 10px; font-size: 13px; border-radius: 10px; }
+.habit-cells { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+.habit-cell { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.45); font-size: 9px; font-variant-numeric: tabular-nums; }
+.habit-cell.done { background: var(--routine-fill); color: #173326; font-weight: 700; box-shadow: 0 0 6px rgba(107, 208, 166, 0.35); }
+.habit-cell.today { outline: 1.5px solid rgba(255, 255, 255, 0.85); outline-offset: -1.5px; color: #fff; }
+.habit-cell.today.done { color: #173326; }
+.habit-cell.future { opacity: 0.4; }
+.habit-history-panel { margin-bottom: 16px; }
+.habit-history-list { margin-top: 14px; }
+
   </style>
   <style>
     /* 라이트 전용: 닉네임 입력 대신 멤버를 골라 들어가는 첫 화면 */
@@ -2863,34 +2894,6 @@ input:focus {
     .member-pick.current { border-color: #db3f24; }
     .member-pick-avatar { font-size: 24px; line-height: 1; }
     .member-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* 라이트 전용: 완수 알림 ACTIVITY 로그(원본이 9/27에 지운 App.css 그대로) */
-    .noti-log { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
-    .noti-log-title { font-size: 10px; letter-spacing: 1.5px; font-weight: 800; opacity: 0.45; margin-bottom: 8px; }
-    .noti-log-item { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; font-size: 12px; opacity: 0.75; border-bottom: 1px solid rgba(255, 255, 255, 0.04); animation: logFadeIn 0.3s ease; }
-    .noti-log-item:last-child { border-bottom: none; }
-    .noti-log-icon { font-size: 13px; flex: 0 0 auto; line-height: 1.3; }
-    .noti-log-msg { line-height: 1.4; }
-    @keyframes logFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 0.75; transform: translateY(0); } }
-    /* 라이트 전용: 해빗 탭(한 달 칸) */
-    .habit-input-row { display: flex; gap: 6px; margin-bottom: 14px; }
-    .habit-input-row input { flex: 1 1 0; min-width: 0; }
-    .habit-routine-select { width: 84px; }
-    .habit-list { display: flex; flex-direction: column; gap: 12px; }
-    .habit-row { padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
-    .habit-row:last-child { padding-bottom: 0; border-bottom: none; }
-    .habit-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-height: 26px; }
-    .habit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; }
-    .habit-count { flex: 0 0 auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
-    .habit-icon-btn { flex: 0 0 auto; border: none; background: transparent; color: rgba(255, 255, 255, 0.45); font-size: 13px; padding: 2px 4px; cursor: pointer; line-height: 1; }
-    .habit-edit-input { flex: 1 1 0; min-width: 0; padding: 6px 10px; font-size: 13px; border-radius: 10px; }
-    .habit-cells { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
-    .habit-cell { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.45); font-size: 9px; font-variant-numeric: tabular-nums; }
-    .habit-cell.done { background: var(--routine-fill); color: #173326; font-weight: 700; box-shadow: 0 0 6px rgba(107, 208, 166, 0.35); }
-    .habit-cell.today { outline: 1.5px solid rgba(255, 255, 255, 0.85); outline-offset: -1.5px; color: #fff; }
-    .habit-cell.today.done { color: #173326; }
-    .habit-cell.future { opacity: 0.4; }
-    .habit-history-panel { margin-bottom: 16px; }
-    .habit-history-list { margin-top: 14px; }
   </style>
 </head>
 <body>
@@ -4076,6 +4079,113 @@ function getChallengeTitle(selectedLabel, typedTitle) {
 
 return { normalizeChallengeGoalOptions, addChallengeGoalOption, removeChallengeGoalOption, getChallengeTitle };
 })();
+/* ── src/habits.js ── */
+__m.habits = (() => {
+// 해빗(한 달 칸). 웹사이트와 mobile-lite가 같은 문서를 같은 규칙으로 쓴다.
+// 문서: habits/nick_<닉네임> (루틴 문서와 같은 id 규칙)
+//   { nickname, avatar, habits: [{ id, name }],
+//     months: { "YYYY-MM": { habits: [{ id, name }], done: { [id]: [일, ...] } } } }
+// 그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 그날 칸이 채워지고, 되돌리면 비워진다.
+// 달이 바뀌면 지난달 칸은 그대로 남고(기록 탭), 해빗 목록은 새 달의 빈 칸으로 이어진다.
+
+const asArray = (value) => (Array.isArray(value) ? value : []);
+
+// 이름 비교용: 앞뒤 공백·연속 공백·대소문자를 무시한다.
+const habitKey = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+const monthOf = (dayKey) => String(dayKey || "").slice(0, 7);
+const dayOf = (dayKey) => Number(String(dayKey || "").slice(8, 10));
+
+function daysInMonth(ym) {
+  const [y, m] = String(ym).split("-").map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+// 키 순서와 상관없이 같은 값인지(서버가 돌려주는 맵 순서가 달라도 저장을 반복하지 않게).
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const habitSnapshot = (habits) =>
+  asArray(habits).map((h) => ({ id: String(h.id), name: String(h.name ?? "") }));
+
+function normalizeHabitsDoc(data) {
+  return {
+    habits: asArray(data?.habits).filter((h) => h && h.id != null),
+    months: data?.months && typeof data.months === "object" ? data.months : {},
+  };
+}
+
+// 순수 함수: ym의 day 칸을 names(완료한 항목 이름들, habitKey 기준)에 맞춘다. fillOnly면 채우기만 한다.
+// 이번 달(currentYm) 칸은 현재 해빗 목록을 그대로 따르고, 지난달은 그달에 남긴 목록을 지킨다.
+// day가 0이면 칸은 건드리지 않고 목록만 맞춘다.
+function applyHabitCells(value, { ym, day, names, currentYm, fillOnly = false }) {
+  const habits = asArray(value.habits).filter((h) => h && h.id != null);
+  const months = { ...(value.months || {}) };
+  const prev = months[ym] && typeof months[ym] === "object" ? months[ym] : null;
+  const isCurrent = ym === currentYm;
+  const listed = isCurrent || !prev ? habitSnapshot(habits) : habitSnapshot(asArray(prev.habits));
+  const done = {};
+  const prevDone = prev && prev.done && typeof prev.done === "object" ? prev.done : {};
+  listed.forEach((h) => {
+    const days = new Set(asArray(prevDone[h.id]).map(Number).filter((d) => d >= 1 && d <= 31));
+    if (day) {
+      if (names.has(habitKey(h.name))) days.add(day);
+      else if (!fillOnly) days.delete(day);
+    }
+    if (days.size) done[h.id] = [...days].sort((a, b) => a - b);
+  });
+  months[ym] = { habits: listed, done };
+  return { habits: habitSnapshot(habits), months };
+}
+
+// 그날 완료한 항목 이름(habitKey 기준). 루틴은 off를 빼고, 오늘의 TO-DO는 done인 것만.
+function habitDoneNames({ routineItems = [], dailyTodos = [], isRoutineDone }) {
+  const names = new Set();
+  asArray(routineItems).forEach((it) => {
+    if (it && !it.off && isRoutineDone(it)) names.add(habitKey(it.text));
+  });
+  asArray(dailyTodos).forEach((t) => {
+    if (t && t.done) names.add(habitKey(t.text));
+  });
+  names.delete("");
+  return names;
+}
+
+// 해빗 이름 입력 정리(앞뒤·연속 공백).
+const cleanHabitName = (s) => String(s ?? "").trim().replace(/\s+/g, " ");
+
+function addHabit(habits, { id, name }) {
+  const list = asArray(habits);
+  if (!name || list.some((h) => habitKey(h.name) === habitKey(name))) return list;
+  return [...list, { id: String(id), name }];
+}
+
+function renameHabit(habits, id, name) {
+  const list = asArray(habits);
+  if (!name || list.some((h) => String(h.id) !== String(id) && habitKey(h.name) === habitKey(name))) return list;
+  return list.map((h) => (String(h.id) === String(id) ? { ...h, name } : h));
+}
+
+const removeHabit = (habits, id) => asArray(habits).filter((h) => String(h.id) !== String(id));
+
+// 기록 탭에 보일 지난달(최근 달이 앞).
+function pastHabitMonths(months, currentYm) {
+  const m = months && typeof months === "object" ? months : {};
+  return Object.keys(m)
+    .filter((ym) => /^\d{4}-\d{2}$/.test(ym) && ym < currentYm && asArray(m[ym]?.habits).length)
+    .sort()
+    .reverse();
+}
+
+return { habitKey, monthOf, dayOf, daysInMonth, stableJson, habitSnapshot, normalizeHabitsDoc, applyHabitCells, habitDoneNames, cleanHabitName, addHabit, renameHabit, removeHabit, pastHabitMonths };
+})();
 const { normalizeNickname, getTodoCount, MEMBER_PRESENCE_GRACE_MS, getUpdatedAtMillis, isMemberRecentlyActive, isMemberVisible, getUpdatedAtValue, choosePreferredRecord, mergeDisplayMembers } = __m.displayMembers;
 const { resetTodosForNewDay, collectLocalAdditions, buildCarryMerge, pickCarrySource } = __m.dailyCarry;
 const { mergeWeeklyForNewWeek, sameWeeklyTodos } = __m.weeklyKeep;
@@ -4088,6 +4198,7 @@ const { formatRoutineTomorrowText, splitTomorrowTodos, applyTomorrowRoutineParts
 const { getNicknameMatchCurrentTotal, choosePreferredNicknameMatch, collectNicknameMatches } = __m.memberIdentity;
 const { normalizeChallengeItem, parseNumericValue, createCompletedChallengeItem, createPlannedChallengeItems, parseBulkChallengeInput, groupItemsBySection, toggleChallengeItemDone, getChallengeProgress, challengeHasCover, isChallengeComplete, sortChallengeItemsForDisplay, getChallengeGoalLabel, parseChallengeTitle, groupChallengesByGoal, groupChallengeCardsByGoal } = __m.challengeProgress;
 const { normalizeChallengeGoalOptions, addChallengeGoalOption, removeChallengeGoalOption, getChallengeTitle } = __m.challengeGoalOptions;
+const { habitKey, monthOf, dayOf, daysInMonth, stableJson, habitSnapshot, normalizeHabitsDoc, applyHabitCells, habitDoneNames, cleanHabitName, addHabit, renameHabit, removeHabit, pastHabitMonths } = __m.habits;
 /* ───────── App.jsx에서 그대로 가져온 순수 함수 ───────── */
 function getEffectiveDate() {
   const now = new Date();
@@ -5657,62 +5768,16 @@ function checkDayChange() {
    그날 칸이 저절로 채워진다. 달이 바뀌면 지난달 칸은 기록 탭으로 가고, 해빗 목록은 그대로
    새 달의 빈 칸으로 이어진다. 문서: habits/nick_<닉네임>
      { habits: [{id, name}], months: { "YYYY-MM": { habits: [{id, name}], done: { id: [일, ...] } } } } */
-const habitKey = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-const monthOf = (dayKey) => dayKey.slice(0, 7);
-const dayOf = (dayKey) => Number(dayKey.slice(8, 10));
-
-function daysInMonth(ym) {
-  const [y, m] = ym.split("-").map(Number);
-  return new Date(y, m, 0).getDate();
-}
-
-// 키 순서와 상관없이 같은 값인지(서버가 돌려주는 맵 순서가 달라도 저장을 반복하지 않게).
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-const habitSnapshot = (habits) => habits.map((h) => ({ id: String(h.id), name: String(h.name ?? "") }));
-
-// 순수 함수: ym의 day 칸을 names(완료한 항목 이름들)에 맞춘다. fillOnly면 채우기만 한다.
-// 이번 달(currentYm) 칸은 현재 해빗 목록을 그대로 따르고, 지난달은 그달에 남긴 목록을 지킨다.
-function applyHabitCells(value, { ym, day, names, currentYm, fillOnly = false }) {
-  const habits = arr(value.habits).filter((h) => h && h.id != null);
-  const months = { ...(value.months || {}) };
-  const prev = months[ym] && typeof months[ym] === "object" ? months[ym] : null;
-  const isCurrent = ym === currentYm;
-  const listed = isCurrent || !prev ? habitSnapshot(habits) : habitSnapshot(arr(prev.habits));
-  const done = {};
-  const prevDone = prev && prev.done && typeof prev.done === "object" ? prev.done : {};
-  listed.forEach((h) => {
-    const days = new Set(arr(prevDone[h.id]).map(Number).filter((d) => d >= 1 && d <= 31));
-    if (day) {
-      if (names.has(habitKey(h.name))) days.add(day);
-      else if (!fillOnly) days.delete(day);
-    }
-    if (days.size) done[h.id] = [...days].sort((a, b) => a - b);
-  });
-  months[ym] = { habits: listed, done };
-  return { habits: habitSnapshot(habits), months };
-}
+// 해빗 규칙(칸 채우기·이름 비교 등)은 웹사이트와 같이 쓰는 src/habits.js에 있다.
 
 // 오늘 완료한 항목 이름: 루틴(오늘 기준으로 넘어간 것만, off 제외) + 오늘의 TO-DO
 function habitDoneNamesToday() {
-  const names = new Set();
   const r = cur("routine");
-  if ((r.doneDate || "") === S.dayKey) {
-    r.items.forEach((it) => {
-      if (!it.off && isRoutineItemDone(it)) names.add(habitKey(it.text));
-    });
-  }
-  cur("daily").forEach((t) => {
-    if (t && t.done) names.add(habitKey(t.text));
+  return habitDoneNames({
+    routineItems: (r.doneDate || "") === S.dayKey ? r.items : [],
+    dailyTodos: cur("daily"),
+    isRoutineDone: isRoutineItemDone,
   });
-  names.delete("");
-  return names;
 }
 
 function habitsReady() {
@@ -6711,10 +6776,7 @@ ${list}
 function renderHabitHistory() {
   const currentYm = monthOf(S.dayKey);
   const months = cur("habits").months || {};
-  const past = Object.keys(months)
-    .filter((ym) => /^\d{4}-\d{2}$/.test(ym) && ym < currentYm && arr(months[ym]?.habits).length)
-    .sort()
-    .reverse();
+  const past = pastHabitMonths(months, currentYm);
   if (!past.length) return "";
   const open = past.includes(S.ui.habitMonth) ? S.ui.habitMonth : null;
   const chips = past
@@ -6860,13 +6922,11 @@ const actions = {
 
   /* ── 해빗(라이트 전용) ── */
   "add-habit"() {
-    const name = readInput("habit-input").trim().replace(/\s+/g, " ");
+    const name = cleanHabitName(readInput("habit-input"));
     if (!name) return;
     clearInput("habit-input");
     const id = `h${newId()}`;
-    void mutateHabitList((habits) =>
-      habits.some((h) => habitKey(h.name) === habitKey(name)) ? habits : [...habits, { id, name }]
-    );
+    void mutateHabitList((habits) => addHabit(habits, { id, name }));
   },
   "habit-edit"(el) {
     S.ui.habitEditing = el.dataset.id;
@@ -6879,17 +6939,13 @@ const actions = {
   },
   "habit-save"(el) {
     const id = el.dataset.id;
-    const name = readInput(`habit-edit-${id}`).trim().replace(/\s+/g, " ");
+    const name = cleanHabitName(readInput(`habit-edit-${id}`));
     S.ui.habitEditing = null;
     if (!name) {
       render();
       return;
     }
-    void mutateHabitList((habits) =>
-      habits.some((h) => !sameStr(h.id, id) && habitKey(h.name) === habitKey(name))
-        ? habits
-        : habits.map((h) => (sameStr(h.id, id) ? { ...h, name } : h))
-    );
+    void mutateHabitList((habits) => renameHabit(habits, id, name));
   },
   "habit-delete"(el) {
     const id = el.dataset.id;
@@ -6897,7 +6953,7 @@ const actions = {
     if (!h) return;
     if (!window.confirm(`'${h.name}' 해빗을 지울까요? 이번 달 칸도 함께 지워져요.`)) return;
     if (sameStr(S.ui.habitEditing, id)) S.ui.habitEditing = null;
-    void mutateHabitList((habits) => habits.filter((x) => !sameStr(x.id, id)));
+    void mutateHabitList((habits) => removeHabit(habits, id));
   },
   "habit-month"(el) {
     S.ui.habitMonth = S.ui.habitMonth === el.dataset.v ? null : el.dataset.v;

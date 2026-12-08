@@ -935,10 +935,7 @@ ${list}
 function renderHabitHistory() {
   const currentYm = monthOf(S.dayKey);
   const months = cur("habits").months || {};
-  const past = Object.keys(months)
-    .filter((ym) => /^\d{4}-\d{2}$/.test(ym) && ym < currentYm && arr(months[ym]?.habits).length)
-    .sort()
-    .reverse();
+  const past = pastHabitMonths(months, currentYm);
   if (!past.length) return "";
   const open = past.includes(S.ui.habitMonth) ? S.ui.habitMonth : null;
   const chips = past
