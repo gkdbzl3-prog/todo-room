@@ -466,13 +466,23 @@ async function sync() {
   const withChallenges = S.tab === "challenge" || !S.challengesList || syncCount % 5 === 0;
   syncCount += 1;
   try {
-    const req = roomRequest(withChallenges);
-    const res = await api("api/batch", req);
+    const req = roomRequest(false);
+    const fastReq = { lists: req.lists, docs: [], notices: req.notices };
+    const res = await api("api/batch", fastReq);
     if (ctx !== `${S.uid}|${S.nickname}|${S.dayKey}|${S.weekKey}|${S.legacyKey}`) {
       syncAgain = true;
       return;
     }
-    applyRemote(res, withChallenges);
+    applyRemote(res, false);
+    render();
+    if (withChallenges || req.docs.length) {
+      fetchChallengesChunked().then((list) => {
+        if (ctx === `${S.uid}|${S.nickname}|${S.dayKey}|${S.weekKey}|${S.legacyKey}`) {
+          applyRemote({ lists: { challenges: list }, docs: {} }, true);
+          render();
+        }
+      }).catch((e) => console.warn("challenges sync failed", e));
+    }
     await loadMemberHistory();
   } catch (error) {
     console.warn("sync failed", error);
@@ -486,6 +496,39 @@ async function sync() {
       void runFlows();
     }
   }
+}
+
+function safeCoverSrc(u) {
+  if (typeof u !== "string") return "";
+  const s = u.trim();
+  if (/^https?:\/\//i.test(s)) return `api/img?url=${encodeURIComponent(s)}`;
+  return s;
+}
+
+async function fetchChallengesChunked() {
+  const byId = new Map();
+  let docIndex = 0;
+  let offset = 0;
+  while (true) {
+    const res = await api("api/challenges_chunk", { docIndex, offset, limit: 7 });
+    if (res.done) break;
+    const id = res.meta && res.meta.id;
+    if (id) {
+      let entry = byId.get(id);
+      if (!entry) {
+        entry = { ...res.meta, challenges: [] };
+        byId.set(id, entry);
+      }
+      if (Array.isArray(res.items)) entry.challenges.push(...res.items);
+    }
+    if (res.hasMoreInDoc) {
+      offset = res.nextOffset;
+    } else {
+      docIndex += 1;
+      offset = 0;
+    }
+  }
+  return Array.from(byId.values());
 }
 
 function applyRemote(res, withChallenges) {

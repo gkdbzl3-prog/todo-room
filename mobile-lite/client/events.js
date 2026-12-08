@@ -542,7 +542,8 @@ function autoLoadHistory() {
 /* ── 이벤트 위임 ── */
 function bindEvents() {
   document.addEventListener("click", (event) => {
-    const el = event.target.closest("[data-action]");
+    const tgt = event.target instanceof Element ? event.target : event.target?.parentElement;
+    const el = tgt ? tgt.closest("[data-action]") : null;
     if (!el) return;
     const handler = actions[el.dataset.action];
     if (!handler) return;

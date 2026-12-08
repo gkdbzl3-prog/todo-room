@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import requests
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ID = os.environ.get("TODO_ROOM_PROJECT_ID", "todo-room-dfb69")
@@ -460,6 +460,57 @@ def notify():
     except requests.RequestException as exc:
         return bad(f"notify_failed: {exc}"[:200], 502)
     return jsonify(ok=True, doc=doc)
+
+
+@app.get("/api/load")
+def load():
+    return jsonify(ok=True, project=PROJECT_ID)
+
+
+@app.post("/api/challenges_chunk")
+def challenges_chunk():
+    body = request.get_json(silent=True) or {}
+    doc_idx = int(body.get("docIndex") or 0)
+    offset = int(body.get("offset") or 0)
+    limit = min(max(int(body.get("limit") or 8), 1), 15)
+    try:
+        docs = fs_list("challenges")
+    except requests.RequestException as exc:
+        return bad(f"challenges_failed: {exc}"[:200], 502)
+    if doc_idx >= len(docs):
+        return jsonify(ok=True, done=True, totalDocs=len(docs))
+    d = docs[doc_idx]
+    items = d.get("challenges") if isinstance(d.get("challenges"), list) else []
+    slice_items = items[offset:offset + limit]
+    next_offset = offset + len(slice_items)
+    has_more_in_doc = next_offset < len(items)
+    meta = {k: v for k, v in d.items() if k != "challenges"}
+    return jsonify(
+        ok=True,
+        done=False,
+        docIndex=doc_idx,
+        totalDocs=len(docs),
+        meta=meta,
+        items=slice_items,
+        nextOffset=next_offset,
+        hasMoreInDoc=has_more_in_doc,
+    )
+
+
+@app.get("/api/img")
+def proxy_img():
+    url = (request.args.get("url") or "").strip()
+    if not (url.startswith("https://") or url.startswith("http://")):
+        abort(400)
+    try:
+        r = requests.get(url, timeout=6, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        ctype = r.headers.get("Content-Type", "image/jpeg").split(";")[0]
+        if not ctype.startswith("image/"):
+            ctype = "image/jpeg"
+        return Response(r.content, mimetype=ctype, headers={"Cache-Control": "public, max-age=86400"})
+    except requests.RequestException:
+        abort(502)
 
 
 @app.get("/api/health")

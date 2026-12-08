@@ -147,7 +147,70 @@ def build_css():
     # 모바일 화면만 재현한다: 768px 이상 데스크탑 그리드 규칙은 뺀다.
     css = strip_block(css, r"(?:/\*[^*]*\*/\s*)?@media \(min-width: (?:768|1100)px\)\s*\{")
     css = css.replace('url("/bg.jpg")', 'url("bg.jpg")')
+    for old, new in LITE_CSS_PATCHES:
+        if css.count(old) != 1:
+            sys.exit(f"App.css에서 라이트 보정 위치를 찾지 못했습니다: {old.strip().splitlines()[0]}")
+        css = css.replace(old, new)
     return css
+
+
+# 라이트에서 손본 모바일 보정(iOS에서 고정 배경·blur 카드가 깜빡이거나 사라지는 문제 등).
+LITE_CSS_PATCHES = [
+    (
+        """  background-image: url("bg.jpg");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  min-height: 100dvh;
+}
+""",
+        """  min-height: 100dvh;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image: url("bg.jpg");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+""",
+    ),
+    (
+        """.history-panel {
+  background: rgba(249, 131, 108, 0.521);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(12px);
+""",
+        """.history-panel {
+  position: relative;
+  isolation: isolate;
+  transform: translateZ(0);
+  background: rgba(249, 131, 108, 0.521);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+""",
+    ),
+    (
+        """  border-radius: 10px;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text, #f3f4f6);
+""",
+        """  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+  font-family: inherit;
+  color: var(--text, #f3f4f6);
+""",
+    ),
+]
 
 
 HEAD = """<!doctype html>

@@ -304,7 +304,7 @@ function renderApp(model) {
   else body = renderHistoryPanel();
   return `<main class="room">
 <header class="room-header"><h1>TO-DO ROOM</h1><p>${esc(S.dayKey)}</p><div class="my-info"><span class="my-avatar-header">${esc(S.avatar)}</span><span class="my-nickname">${esc(S.nickname)}</span>${badge}</div></header>
-<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("quiz", "퀴즈")}${tabBtn("history", "기록")}</div>
+<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("history", "기록")}</div>
 ${body}
 </main>`;
 }
@@ -579,13 +579,13 @@ function renderMemberCard(member) {
     html += `<div class="member-todo-title">WEEKLY</div>${renderMiniTodoList(visibleWeeklyTodos)}`;
   }
   if (visibleTomorrowTodos.length > 0) {
-    html += `<button type="button" class="member-tomorrow-toggle" data-action="member-tomorrow" data-id="${esc(mid)}" aria-label="${
+    html += `<button type="button" class="member-tomorrow-toggle" data-key="mt-btn-${esc(mid)}" data-action="member-tomorrow" data-id="${esc(mid)}" aria-label="${
       tomorrowExpanded ? "내일 투두 접기" : "내일 투두 펼치기"
     }"><span class="member-tomorrow-chevron">${tomorrowExpanded ? "▴" : "▾"}</span>TOMORROW<span class="member-tomorrow-dot">·</span><span class="member-tomorrow-num">${visibleTomorrowTodos.length}</span></button>`;
-    if (tomorrowExpanded) html += `<div class="member-tomorrow-list">${renderMiniTodoList(visibleTomorrowTodos)}</div>`;
+    if (tomorrowExpanded) html += `<div class="member-tomorrow-list" data-key="mt-list-${esc(mid)}">${renderMiniTodoList(visibleTomorrowTodos)}</div>`;
   }
   if (routineDisplayItems.length > 0) {
-    html += `<div class="member-todo-title member-routine-title">ROUTINE${
+    html += `<div class="member-todo-title member-routine-title" data-key="mr-title-${esc(mid)}">ROUTINE${
       routineAllDone ? `<span class="member-routine-complete"> · 🌿 완료</span>` : ""
     }</div>`;
     const chips = ROUTINE_SECTIONS.map((s) => {
@@ -593,11 +593,11 @@ function renderMemberCard(member) {
       if (c.total === 0) return "";
       return `<span class="member-routine-chip">${s.emoji} ${c.done}/${c.total}</span>`;
     }).join("");
-    html += `<button type="button" class="member-routine-summary${routineExpanded ? " expanded" : ""}" data-action="member-routine" data-id="${esc(mid)}" aria-label="${
+    html += `<button type="button" class="member-routine-summary${routineExpanded ? " expanded" : ""}" data-key="mr-btn-${esc(mid)}" data-action="member-routine" data-id="${esc(mid)}" aria-label="${
       routineExpanded ? "루틴 접기" : "루틴 펼치기"
     }"><span class="member-routine-counts">${chips}</span><span class="member-routine-toggle">${routineExpanded ? "▴" : "▾"}</span></button>`;
     if (routineExpanded) {
-      html += `<div class="member-routine-list">${ROUTINE_SECTIONS.map((s) => {
+      html += `<div class="member-routine-list" data-key="mr-list-${esc(mid)}">${ROUTINE_SECTIONS.map((s) => {
         const sItems = routineDisplayItems.filter((i) => (i.section || "anytime") === s.id);
         if (!sItems.length) return "";
         return `<div class="member-routine-group"><div class="member-routine-group-label">${s.emoji} ${s.label}</div>${sItems
@@ -712,7 +712,7 @@ function renderChallengeCard(c) {
   if (showCoverSlot) {
     html += `<div class="challenge-cover-wrap">${
       c.coverUrl
-        ? `<div class="challenge-cover-frame"><button type="button" class="challenge-cover" data-action="cover-pick" data-cid="${cid}" data-drop-cid="${cid}" aria-label="표지 변경 (클릭 또는 드롭)"><img src="${esc(c.coverUrl)}" alt=""></button><button type="button" class="challenge-cover-remove" data-action="cover-remove" data-cid="${cid}" aria-label="표지 삭제">×</button></div>`
+        ? `<div class="challenge-cover-frame"><button type="button" class="challenge-cover" data-action="cover-pick" data-cid="${cid}" data-drop-cid="${cid}" aria-label="표지 변경 (클릭 또는 드롭)"><img src="${esc(safeCoverSrc(c.coverUrl))}" alt=""></button><button type="button" class="challenge-cover-remove" data-action="cover-remove" data-cid="${cid}" aria-label="표지 삭제">×</button></div>`
         : `<button type="button" class="challenge-cover challenge-cover-empty" data-action="cover-pick" data-cid="${cid}" data-drop-cid="${cid}" aria-label="표지 추가 (클릭 또는 드롭)">+ 표지<span class="challenge-cover-hint">드롭/클릭</span></button>`
     }<input type="file" accept="image/*" data-change="cover-file" data-cid="${cid}" style="display: none;"><button type="button" class="challenge-cover-url" data-action="cover-url" data-cid="${cid}">URL로</button></div>`;
   }
@@ -811,7 +811,7 @@ function renderChallengePanel(model) {
     html += `<div class="challenge-bookshelf"><div class="challenge-bookshelf-title">📚 완독 서재 · ${books.length}권</div><div class="challenge-bookshelf-row">${books
       .map((b) => {
         const title = esc(String(b.title || "").replace(/[{}()]/g, "").trim());
-        return `<div class="bookshelf-book" title="${title}" data-key="bk-${esc(b.id)}"><img src="${esc(b.coverUrl)}" alt="" class="bookshelf-book-cover" loading="lazy"><div class="bookshelf-book-title">${title}</div></div>`;
+        return `<div class="bookshelf-book" title="${title}" data-key="bk-${esc(b.id)}"><img src="${esc(safeCoverSrc(b.coverUrl))}" alt="" class="bookshelf-book-cover" loading="lazy"><div class="bookshelf-book-title">${title}</div></div>`;
       })
       .join("")}</div></div>`;
   }
@@ -841,7 +841,7 @@ function renderChallengePanel(model) {
         return `<div class="challenge-other-member" data-key="co-${esc(m.id)}"><div class="challenge-other-member-head"><span class="member-avatar small">${esc(avatarOf(m))}</span><strong>${esc(m.nickname)}</strong></div>${
           covers.length
             ? `<div class="challenge-other-covers">${covers
-                .map((c) => `<img src="${esc(c.coverUrl)}" alt="" class="challenge-other-cover" title="${esc(c.title)}" loading="lazy">`)
+                .map((c) => `<img src="${esc(safeCoverSrc(c.coverUrl))}" alt="" class="challenge-other-cover" title="${esc(c.title)}" loading="lazy">`)
                 .join("")}</div>`
             : ""
         }<div class="challenge-other-rows">${groupChallengesByGoal(m.challenges || [])
