@@ -1,0 +1,965 @@
+/* ═══════════ 상태 · 저장 · 동기화 ═══════════
+   원본 React 앱은 Firestore 실시간 구독으로 화면을 맞춘다. 라이트 버전은
+   Flask 서버를 통해 주기적으로 읽어 오고(sync), 내 문서는 "조작(op) 대기열"로 쓴다.
+
+   - 화면에 보이는 내 목록 = 서버에서 확인된 문서(base) 위에 아직 저장 안 된 조작을
+     차례로 적용한 결과다.
+   - 저장은 문서 통째로(원본 setDoc과 같다) 하되, 서버가 updateTime을 비교한다.
+     그 사이 다른 기기(원본 앱 포함)가 문서를 바꿨으면 덮어쓰지 않고 최신 문서를
+     받아서 내 조작을 그 위에 다시 적용한 뒤 저장한다. 그래서 휴대폰과 PC를 같이
+     써도 서로의 변경을 지우지 않는다. */
+
+const POLL_MS = 12000;
+const HISTORY_REFRESH_MS = 10 * 60 * 1000;
+const HISTORY_DAYS = 40;
+
+const LS = {
+  get(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* 저장 공간이 막혀도 앱은 계속 쓴다 */ }
+  },
+  del(key) {
+    try { localStorage.removeItem(key); } catch { /* 무시 */ }
+  },
+  json(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  },
+};
+
+function uuid4() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    try { return crypto.randomUUID(); } catch { /* http에서는 없을 수 있다 */ }
+  }
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+function getUid() {
+  let uid = LS.get("todoRoom_uid");
+  if (!isValidUid(uid)) {
+    uid = uuid4();
+    LS.set("todoRoom_uid", uid);
+  }
+  return uid;
+}
+
+function shiftDateKey(dateKey, days) {
+  const d = new Date(`${dateKey}T12:00:00`);
+  d.setDate(d.getDate() + days);
+  return formatLocalDateKey(d);
+}
+
+const sameStr = (a, b) => a != null && b != null && String(a) === String(b);
+const arr = (v) => (Array.isArray(v) ? v : []);
+const jsonEq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/* ───────── 전역 상태 ───────── */
+const savedNickname = LS.get("todoRoom_nickname") || "";
+const savedAvatar = LS.get("todoRoom_avatar") || "";
+
+const S = {
+  uid: getUid(),
+  nickname: savedNickname,
+  avatar: savedAvatar,
+  confirmed: !!savedNickname,
+  recoveryChecked: !!savedNickname,
+  nickInput: savedNickname,
+  avatarPick: savedAvatar || AVATAR_LIST[0],
+  dayKey: todayKey(),
+  weekKey: weekKey(),
+  legacyKey: legacyWeekKey(),
+  tab: "today",
+  remote: null, // 마지막으로 읽어 온 방 전체 상태
+  challengesList: null,
+  hist: { daily: [], weekly: [], key: "", at: 0 },
+  dailyReady: false,
+  membersReady: false,
+  carryReady: false,
+  carryFor: "",
+  weeklyResetFor: "",
+  presenceKey: "",
+  reconnectFor: "",
+  routineLoaded: false,
+  routineCarry: null, // 닉네임을 바꿀 때 새 루틴 문서로 옮겨 갈 기존 루틴
+  moving: false,
+  historyView: { date: null, data: null, weeklyData: null, autoLoaded: false },
+  ui: {
+    tomorrowOpen: false,
+    eventOpen: false,
+    eventPublic: false,
+    routineSection: "morning",
+    editingNote: null,
+    focus: null,
+    memberRoutineOpen: new Set(),
+    memberTomorrowOpen: new Set(),
+    // 챌린지
+    goalOptions: loadGoalOptions(),
+    selectedGoalId: "",
+    customMode: false,
+    doneCollapsed: true,
+    bulkOpen: new Set(),
+    bulkText: {},
+    listExpanded: new Set(),
+    celebrating: new Set(),
+    celebrateTitle: null,
+    prevComplete: null, // 챌린지 id → 완료 여부 (카드 축하 연출용)
+    prevPanelComplete: null,
+  },
+};
+
+function loadGoalOptions() {
+  const parsed = LS.json("todoRoom_challengeGoalOptions", []);
+  return Array.isArray(parsed) ? normalizeChallengeGoalOptions(parsed) : [];
+}
+
+function saveGoalOptions(options) {
+  LS.set("todoRoom_challengeGoalOptions", JSON.stringify(normalizeChallengeGoalOptions(options)));
+}
+
+/* ───────── 서버 호출 ───────── */
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* 본문 없음 */ }
+  if (!res.ok || !data) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  return data;
+}
+
+/* ───────── 내 문서(조작 대기열) ───────── */
+const KINDS = ["daily", "weekly", "routine", "tomorrow", "events", "challenges"];
+const DEFAULTS = {
+  daily: () => [],
+  weekly: () => [],
+  routine: () => ({ items: [], doneDate: "" }),
+  tomorrow: () => ({ todos: [], setAt: "" }),
+  events: () => [],
+  challenges: () => [],
+};
+
+function extract(kind, doc) {
+  if (!doc) return DEFAULTS[kind]();
+  switch (kind) {
+    case "daily":
+    case "weekly":
+      return arr(doc.todos);
+    case "routine":
+      return { items: arr(doc.items), doneDate: doc.doneDate || "" };
+    case "tomorrow":
+      return { todos: arr(doc.todos), setAt: typeof doc.setAt === "string" ? doc.setAt : "" };
+    case "events":
+      return arr(doc.events);
+    case "challenges":
+      return arr(doc.challenges);
+    default:
+      return null;
+  }
+}
+
+function freshOwn(kind) {
+  return { kind, base: DEFAULTS[kind](), ut: null, uk: "", known: false, queue: [], saving: false, timer: 0, fails: 0, conflicts: 0 };
+}
+
+const own = {};
+KINDS.forEach((k) => { own[k] = freshOwn(k); });
+
+function cur(kind) {
+  const o = own[kind];
+  return o.queue.reduce((value, op) => op.fn(value), o.base);
+}
+
+function resetOwn(kind) {
+  const prev = own[kind];
+  if (prev.timer) clearTimeout(prev.timer);
+  prev.queue.forEach((op) => op.resolve(false));
+  own[kind] = freshOwn(kind);
+}
+
+// 서버 문서를 받아들인다. 이미 본 것보다 오래된 문서면 무시한다.
+function adoptDoc(kind, doc, { force = false } = {}) {
+  const o = own[kind];
+  if (!doc) {
+    o.base = DEFAULTS[kind]();
+    o.ut = null;
+    o.uk = "";
+    o.known = true;
+    return true;
+  }
+  if (!force && o.known && o.uk && (!doc._uk || doc._uk <= o.uk)) return false;
+  o.base = extract(kind, doc);
+  o.ut = doc._ut || null;
+  o.uk = doc._uk || "";
+  o.known = true;
+  return true;
+}
+
+// 화면을 바꾸는 유일한 통로. fn은 값을 받아 새 값을 돌려주는 순수 함수여야 한다
+// (충돌이 나면 최신 문서 위에 다시 적용된다). 저장이 확인되면 true로 풀린다.
+function mutate(kind, fn, { tag = "", force = false } = {}) {
+  return new Promise((resolve) => {
+    own[kind].queue.push({ fn, resolve, tag, force });
+    afterLocalChange(kind);
+    scheduleSave(kind, 0);
+  });
+}
+
+function afterLocalChange(kind) {
+  if (kind === "routine") LS.set(`todoRoom:routine:${S.uid}`, JSON.stringify(cur("routine")));
+  render();
+}
+
+function scheduleSave(kind, delay) {
+  const o = own[kind];
+  if (o.saving || o.timer) return;
+  o.timer = setTimeout(() => {
+    o.timer = 0;
+    void saveKind(kind);
+  }, delay);
+}
+
+function canSave(kind) {
+  if (!S.confirmed || !S.nickname || !S.remote) return false;
+  if (!own[kind].known) return false; // 서버 문서를 한 번은 봐야 비교 저장을 할 수 있다
+  if (kind === "routine" && !routineDocIdFor(S.nickname)) return false;
+  return true;
+}
+
+async function saveKind(kind) {
+  const o = own[kind];
+  if (o.saving || !o.queue.length) return;
+  if (!canSave(kind)) {
+    scheduleSave(kind, 1500);
+    return;
+  }
+  const batch = o.queue.slice();
+  const value = batch.reduce((v, op) => op.fn(v), o.base);
+  if (!batch.some((op) => op.force) && jsonEq(value, o.base)) {
+    o.queue.splice(0, batch.length);
+    batch.forEach((op) => op.resolve(true));
+    render();
+    return;
+  }
+  o.saving = true;
+  let retryDelay = 0;
+  try {
+    const res = await api("api/save", {
+      kind,
+      uid: S.uid,
+      nickname: S.nickname,
+      avatar: S.avatar,
+      day: S.dayKey,
+      week: S.weekKey,
+      legacyWeek: S.legacyKey,
+      // 자동 이월/주간 리셋만 담긴 저장은 원본처럼 내 현재 문서만 쓴다
+      // (같은 닉네임 중복 문서·주간 legacy 키는 다음 일반 저장 때 맞춰진다).
+      primaryOnly: batch.every((op) => op.tag === "carry"),
+      value,
+      expect: o.ut ? { updateTime: o.ut } : { exists: false },
+    });
+    if (own[kind] !== o) return; // 사용자/날짜가 바뀌어 대기열이 새로 시작됨
+    if (res.ok) {
+      adoptDoc(kind, res.doc, { force: true });
+      o.queue.splice(0, batch.length);
+      batch.forEach((op) => op.resolve(true));
+      o.fails = 0;
+      o.conflicts = 0;
+      if (kind === "weekly" || kind === "daily") bumpOwnRecord(kind, res.doc);
+    } else {
+      // 다른 기기가 먼저 바꿨다 → 최신 문서 위에 내 조작을 다시 얹어 저장
+      adoptDoc(kind, res.doc, { force: true });
+      o.conflicts += 1;
+      if (o.conflicts > 6) retryDelay = 3000;
+    }
+  } catch (error) {
+    if (own[kind] !== o) return;
+    o.fails += 1;
+    retryDelay = Math.min(30000, 1000 * 2 ** Math.min(o.fails, 5));
+    console.warn("save failed", kind, error);
+  } finally {
+    o.saving = false;
+  }
+  if (own[kind] !== o) return;
+  if (kind === "routine") LS.set(`todoRoom:routine:${S.uid}`, JSON.stringify(cur("routine")));
+  render();
+  if (o.queue.length) scheduleSave(kind, retryDelay);
+}
+
+// 방 목록(멤버 계산용) 안의 내 문서도 방금 저장한 것으로 바꿔 둔다.
+function bumpOwnRecord(kind, doc) {
+  if (!S.remote || !doc) return;
+  if (kind === "daily") {
+    S.remote.daily = [...arr(S.remote.daily).filter((d) => d.id !== doc.id), doc];
+  } else {
+    const list = arr(S.remote.weeklyByKey[S.weekKey]);
+    S.remote.weeklyByKey[S.weekKey] = [...list.filter((d) => d.id !== doc.id), doc];
+  }
+}
+
+function hasUnsaved() {
+  return KINDS.some((k) => own[k].queue.length > 0 || own[k].saving);
+}
+
+/* ───────── 원격 상태 받아들이기 ───────── */
+function mergeWeeklyRecords(weeklyByKey) {
+  const merged = new Map();
+  Object.values(weeklyByKey || {}).forEach((records) => {
+    arr(records).forEach((record) => {
+      const existing = merged.get(record.id);
+      merged.set(record.id, existing ? chooseFresherRecord(existing, record) : record);
+    });
+  });
+  return Array.from(merged.values());
+}
+
+function adoptOwnFromRemote() {
+  const R = S.remote;
+  if (!R) return;
+  const { uid, nickname } = S;
+
+  // 오늘
+  if (R.daily) {
+    const mine = R.daily.find((d) => d.id === uid);
+    if (mine) adoptDoc("daily", mine);
+    else if (!own.daily.ut) {
+      const { preferred } = chooseSelfRecord(mergeRecordsByNickname(R.daily), uid, nickname);
+      own.daily.base = preferred ? arr(preferred.todos) : own.daily.known ? own.daily.base : [];
+      own.daily.known = true;
+    }
+  }
+
+  // 주간: 이번 주 키와 legacy(UTC) 키 두 문서 중 최신을 보고, 비교 저장은 이번 주 문서로
+  if (R.weeklyByKey[S.weekKey] && R.weeklyByKey[S.legacyKey]) {
+    const curDoc = R.weeklyByKey[S.weekKey].find((d) => d.id === uid) || null;
+    const legDoc = S.legacyKey === S.weekKey ? null : R.weeklyByKey[S.legacyKey].find((d) => d.id === uid) || null;
+    const o = own.weekly;
+    if (curDoc || legDoc) {
+      const fresher = chooseFresherRecord(curDoc, legDoc);
+      const syncKey = [curDoc?._uk || "", legDoc?._uk || ""].sort().pop();
+      if (!o.known || syncKey > o.uk) {
+        o.base = arr(fresher.todos);
+        o.ut = curDoc?._ut || null;
+        o.uk = syncKey;
+        o.known = true;
+      }
+    } else if (!o.ut) {
+      const { preferred } = chooseSelfRecord(mergeWeeklyRecords(R.weeklyByKey), uid, nickname);
+      o.base = preferred ? arr(preferred.todos) : o.known ? o.base : [];
+      o.known = true;
+    }
+  }
+
+  // 루틴: 닉네임 기준 문서(nick_<닉네임>)
+  if (R.routines) {
+    const docId = routineDocIdFor(nickname);
+    const mine = R.routines.find((d) => d.id === docId);
+    const o = own.routine;
+    if (mine) {
+      adoptDoc("routine", mine);
+    } else if (!o.ut && !o.known) {
+      // 문서가 아직 없으면(최초/닉네임 변경) 로컬 루틴을 올려 문서를 만든다.
+      const local = S.routineCarry || LS.json(`todoRoom:routine:${uid}`, null);
+      o.base = { items: arr(local?.items), doneDate: local?.doneDate || "" };
+      o.known = true;
+      if (o.base.items.length) void mutate("routine", (r) => r, { force: true });
+    }
+    S.routineCarry = null;
+    S.routineLoaded = true;
+    ensureRoutineRollover();
+  }
+
+  // 미리 세우는 TO-DO
+  if (R.tomorrows) {
+    const mine = R.tomorrows.find((d) => d.id === uid);
+    if (mine) adoptDoc("tomorrow", mine);
+    else if (!own.tomorrow.ut) own.tomorrow.known = true;
+  }
+
+  // 이벤트: 내 문서 + 같은 닉네임의 더 많은 이벤트가 있으면 합쳐 온다(원본과 같음)
+  if (R.events) {
+    const mine = R.events.find((d) => d.id === uid);
+    if (mine) adoptDoc("events", mine);
+    else if (!own.events.ut) own.events.known = true;
+    const candidates = R.events
+      .filter((d) => d.id === uid || hasSameNickname(d, nickname))
+      .map((d) => ({ ...d, events: arr(d.events) }));
+    const preferred = candidates.reduce((best, c) => (best ? choosePreferredRecord(best, c, "events") : c), null);
+    if (
+      preferred &&
+      preferred.id !== uid &&
+      preferred.events.length > 0 &&
+      (!mine || getTodoCount(mine.events) < getTodoCount(preferred.events)) &&
+      !own.events.queue.some((op) => op.tag === "eventsMerge")
+    ) {
+      const events = preferred.events;
+      void mutate("events", (current) => (current.length < events.length ? events : current), { tag: "eventsMerge" });
+    }
+  }
+
+  // 챌린지
+  if (R.challengeDoc !== undefined) {
+    if (R.challengeDoc) adoptDoc("challenges", R.challengeDoc);
+    else if (!own.challenges.ut) own.challenges.known = true;
+  }
+}
+
+// 날짜가 바뀐 루틴은 체크를 풀고 못 끝낸 detail만 남긴다(원본 rolloverRoutineDone).
+function ensureRoutineRollover() {
+  const r = cur("routine");
+  if (!r.items.length || (r.doneDate || "") === S.dayKey) return;
+  if (own.routine.queue.some((op) => op.tag === "rollover")) return;
+  const day = S.dayKey;
+  void mutate(
+    "routine",
+    (value) => {
+      if ((value.doneDate || "") === day || !value.items.length) return value;
+      return { items: rolloverRoutineDone(value.items, value.doneDate || "", day).items, doneDate: day };
+    },
+    { tag: "rollover" }
+  );
+}
+
+/* ───────── 주기적 동기화 ───────── */
+let syncing = false;
+let syncAgain = false;
+let syncCount = 0;
+
+function roomRequest(withChallenges) {
+  const lists = [
+    `daily/${S.dayKey}/users`,
+    `weekly/${S.weekKey}/users`,
+    "routines",
+    "tomorrows",
+    "events",
+    "historyDates",
+  ];
+  if (S.legacyKey !== S.weekKey) lists.push(`weekly/${S.legacyKey}/users`);
+  const docs = [];
+  if (withChallenges) lists.push("challenges");
+  else docs.push(`challenges/${S.uid}`);
+  return { lists, docs };
+}
+
+async function sync() {
+  if (!S.confirmed) return;
+  if (syncing) {
+    syncAgain = true;
+    return;
+  }
+  syncing = true;
+  const ctx = `${S.uid}|${S.nickname}|${S.dayKey}|${S.weekKey}|${S.legacyKey}`;
+  const withChallenges = S.tab === "challenge" || !S.challengesList || syncCount % 5 === 0;
+  syncCount += 1;
+  try {
+    const req = roomRequest(withChallenges);
+    const res = await api("api/batch", req);
+    if (ctx !== `${S.uid}|${S.nickname}|${S.dayKey}|${S.weekKey}|${S.legacyKey}`) {
+      syncAgain = true;
+      return;
+    }
+    applyRemote(res, withChallenges);
+    await loadMemberHistory();
+  } catch (error) {
+    console.warn("sync failed", error);
+  } finally {
+    syncing = false;
+    render();
+    if (syncAgain) {
+      syncAgain = false;
+      void sync();
+    } else {
+      void runFlows();
+    }
+  }
+}
+
+function applyRemote(res, withChallenges) {
+  const L = (path) => (Object.prototype.hasOwnProperty.call(res.lists, path) ? res.lists[path] : undefined);
+  const prev = S.remote || { weeklyByKey: {} };
+  const keep = (path, old) => {
+    const value = L(path);
+    return value === undefined ? old : value;
+  };
+  const weeklyByKey = {};
+  weeklyByKey[S.weekKey] = keep(`weekly/${S.weekKey}/users`, prev.weeklyByKey[S.weekKey]);
+  weeklyByKey[S.legacyKey] = S.legacyKey === S.weekKey
+    ? weeklyByKey[S.weekKey]
+    : keep(`weekly/${S.legacyKey}/users`, prev.weeklyByKey[S.legacyKey]);
+  S.remote = {
+    daily: keep(`daily/${S.dayKey}/users`, prev.daily),
+    weeklyByKey,
+    routines: keep("routines", prev.routines),
+    tomorrows: keep("tomorrows", prev.tomorrows),
+    events: keep("events", prev.events),
+    historyDates: keep("historyDates", prev.historyDates),
+    challengeDoc: undefined,
+  };
+  if (withChallenges && L("challenges") !== undefined) {
+    S.challengesList = L("challenges");
+    S.remote.challengeDoc = S.challengesList.find((d) => d.id === S.uid) || null;
+  } else if (Object.prototype.hasOwnProperty.call(res.docs || {}, `challenges/${S.uid}`)) {
+    S.remote.challengeDoc = res.docs[`challenges/${S.uid}`];
+  }
+  if (S.remote.daily) S.dailyReady = true;
+  if (S.remote.daily && weeklyByKey[S.weekKey] && weeklyByKey[S.legacyKey]) S.membersReady = true;
+  adoptOwnFromRemote();
+}
+
+// 멤버 카드 이월(projectMemberCarry)에 쓰는 지난 목록. 30일 넘게 안 온 멤버는
+// 어차피 숨겨지므로 최근 40일과 그 주들만 읽는다(서버가 10분 캐시).
+async function loadMemberHistory() {
+  const dates = arr(S.remote?.historyDates).map((d) => d.date).filter(Boolean);
+  if (!S.remote?.historyDates) return;
+  const cutoff = shiftDateKey(S.dayKey, -HISTORY_DAYS);
+  const days = [...new Set(dates.filter((d) => d < S.dayKey && d >= cutoff))];
+  const weekCutoff = shiftDateKey(S.dayKey, -(HISTORY_DAYS + 9));
+  const weeks = historicalWeekKeys(dates, S.weekKey, S.legacyKey).filter((w) => w >= weekCutoff);
+  const key = `${S.dayKey}|${days.join(",")}|${weeks.join(",")}`;
+  if (key === S.hist.key && Date.now() - S.hist.at < HISTORY_REFRESH_MS) return;
+  const dailyPaths = days.map((d) => `daily/${d}/users`);
+  const weeklyPaths = weeks.map((w) => `weekly/${w}/users`);
+  try {
+    const res = await api("api/batch", { historyLists: [...dailyPaths, ...weeklyPaths] });
+    if (res.errors.length) return; // 일부만 읽힌 채 반영하면 지운 일이 되살아날 수 있다
+    S.hist = {
+      daily: days.map((d) => ({ key: d, records: arr(res.lists[`daily/${d}/users`]) })),
+      weekly: weeks.map((w) => ({ key: w, records: arr(res.lists[`weekly/${w}/users`]) })),
+      key,
+      at: Date.now(),
+    };
+  } catch (error) {
+    console.warn("member history failed", error);
+  }
+}
+
+/* ───────── 진입 흐름 (원본 useEffect들과 같은 순서) ───────── */
+let flowBusy = false;
+
+async function runFlows() {
+  if (flowBusy || !S.confirmed || !S.remote || !S.membersReady) return;
+  flowBusy = true;
+  try {
+    const who = `${S.uid}|${S.nickname}`;
+    if (S.reconnectFor !== who) {
+      S.reconnectFor = who;
+      if (reconnectCheck()) return;
+    }
+    await runDailyCarry();
+    await runWeeklyReset();
+    await runPresence();
+    await runTomorrowMove();
+    flushPendingMove();
+  } catch (error) {
+    console.warn("flow failed", error);
+  } finally {
+    flowBusy = false;
+  }
+}
+
+function nicknameMatchesFromRemote(nickname, lists) {
+  const same = (docs) => arr(docs).filter((d) => d.nickname === nickname);
+  return collectNicknameMatches({
+    dailyRecords: same(lists.daily),
+    weeklyRecords: [...same(lists.weekly), ...(lists.legacy === lists.weekly ? [] : same(lists.legacy))],
+    eventRecords: same(lists.events),
+    recentMatch: null,
+  });
+}
+
+// 같은 닉네임의 더 좋은 문서가 있으면 그 uid로 재연결 (원본 reconnectUid)
+function reconnectCheck() {
+  const R = S.remote;
+  const nickname = normalizeNickname(S.nickname);
+  if (!nickname) return false;
+  const matches = nicknameMatchesFromRemote(nickname, {
+    daily: R.daily,
+    weekly: R.weeklyByKey[S.weekKey],
+    legacy: R.weeklyByKey[S.legacyKey],
+    events: R.events,
+  });
+  if (!matches.length) return false;
+  const bestMatch = matches.reduce((best, c) => (best ? choosePreferredNicknameMatch(best, c) : c), null);
+  const currentMatch = matches.find((c) => c.id === S.uid);
+  const total = getNicknameMatchCurrentTotal;
+  const shouldReconnect =
+    bestMatch &&
+    bestMatch.id !== S.uid &&
+    (!currentMatch ||
+      total(bestMatch) > total(currentMatch) ||
+      (total(bestMatch) === total(currentMatch) &&
+        getTodoCount(bestMatch.recentTodos) > getTodoCount(currentMatch.recentTodos)) ||
+      (total(bestMatch) === total(currentMatch) &&
+        getTodoCount(bestMatch.recentTodos) === getTodoCount(currentMatch.recentTodos) &&
+        getTodoCount(bestMatch.events) > getTodoCount(currentMatch.events)) ||
+      (!S.avatar && !!bestMatch.avatar));
+  if (!shouldReconnect) return false;
+  setIdentity({ uid: bestMatch.id, nickname: S.nickname, avatar: bestMatch.avatar || S.avatar });
+  return true;
+}
+
+// uid/닉네임/아바타를 바꾼다. 경로가 바뀌는 내 문서는 대기열을 새로 시작한다.
+function setIdentity({ uid, nickname, avatar }) {
+  const uidChanged = uid !== S.uid;
+  const nicknameChanged = nickname !== S.nickname;
+  const avatarChanged = avatar !== S.avatar;
+  if (nicknameChanged && !uidChanged) {
+    const r = cur("routine");
+    S.routineCarry = r.items.length ? r : null;
+  }
+  if (uidChanged) {
+    KINDS.forEach(resetOwn);
+    S.carryReady = false;
+    S.routineLoaded = false;
+  } else if (nicknameChanged) {
+    resetOwn("routine");
+    S.routineLoaded = false;
+  }
+  S.uid = uid;
+  S.nickname = nickname;
+  S.avatar = avatar;
+  S.avatarPick = avatar || AVATAR_LIST[0];
+  S.nickInput = nickname;
+  S.confirmed = true;
+  S.recoveryChecked = true;
+  LS.set("todoRoom_uid", uid);
+  LS.set("todoRoom_nickname", nickname);
+  LS.set("todoRoom_avatar", avatar || "");
+  if (S.remote) adoptOwnFromRemote();
+  // 원본의 "프로필 변경 시 Firestore 업데이트": 비어 있지 않은 목록만 새 이름으로 다시 쓴다.
+  if (!uidChanged && (nicknameChanged || avatarChanged)) {
+    ["daily", "weekly", "events"].forEach((kind) => {
+      if (cur(kind).length > 0) void mutate(kind, (v) => v, { force: true });
+    });
+  }
+  render();
+  void sync();
+}
+
+// 닉네임 확정/변경: 같은 닉네임이 이미 있으면 그 uid에 연결 (원본 resolveNicknameSession)
+async function resolveNicknameSession(rawNickname, fallbackAvatar) {
+  const nickname = normalizeNickname(rawNickname);
+  if (!nickname) return false;
+  try {
+    const lists = [`daily/${S.dayKey}/users`, `weekly/${S.weekKey}/users`, "events"];
+    if (S.legacyKey !== S.weekKey) lists.push(`weekly/${S.legacyKey}/users`);
+    const res = await api("api/batch", { lists });
+    if (res.errors.length) throw new Error("nickname lookup failed");
+    const matches = nicknameMatchesFromRemote(nickname, {
+      daily: res.lists[`daily/${S.dayKey}/users`],
+      weekly: res.lists[`weekly/${S.weekKey}/users`],
+      legacy: res.lists[`weekly/${S.legacyKey}/users`] || res.lists[`weekly/${S.weekKey}/users`],
+      events: res.lists.events,
+    });
+    const bestMatch = matches.reduce((best, c) => (best ? choosePreferredNicknameMatch(best, c) : c), null);
+    setIdentity({
+      uid: bestMatch?.id || S.uid,
+      nickname,
+      avatar: bestMatch?.avatar || fallbackAvatar || S.avatar || AVATAR_LIST[0],
+    });
+    return true;
+  } catch (error) {
+    console.error("Nickname resolve failed:", error);
+    setIdentity({ uid: S.uid, nickname, avatar: fallbackAvatar || S.avatar || AVATAR_LIST[0] });
+    return false;
+  }
+}
+
+// 로컬 프로필이 비었을 때 기존 uuid로 닉네임/아바타를 찾아 설정 화면에 미리 채운다.
+async function recoverProfile() {
+  const uid = S.uid;
+  const safety = setTimeout(() => {
+    S.recoveryChecked = true;
+    render();
+  }, 8000);
+  try {
+    const docs = [`daily/${S.dayKey}/users/${uid}`, `weekly/${S.weekKey}/users/${uid}`];
+    if (S.legacyKey !== S.weekKey) docs.push(`weekly/${S.legacyKey}/users/${uid}`);
+    const res = await api("api/batch", { docs, lists: ["historyDates"] });
+    const dailyData = res.docs[docs[0]] || null;
+    const weeklyData = docs.slice(1).map((p) => res.docs[p]).filter(Boolean).reduce(
+      (best, c) => (!best ? c : choosePreferredRecord({ ...best, todos: arr(best.todos) }, { ...c, todos: arr(c.todos) }) === c ? c : best),
+      null
+    );
+    let profile = dailyData || weeklyData;
+    if (!profile) {
+      const dates = arr(res.lists.historyDates).map((d) => d.date).filter(Boolean).sort().reverse().slice(0, 120);
+      for (let i = 0; i < dates.length && !profile; i += 40) {
+        const chunk = dates.slice(i, i + 40).map((d) => `daily/${d}/users/${uid}`);
+        const found = await api("api/batch", { docs: chunk });
+        profile = chunk.map((p) => found.docs[p]).find(Boolean) || null;
+      }
+    }
+    const nickname = profile?.nickname?.trim();
+    if (nickname && !S.confirmed) {
+      S.nickInput = nickname;
+      S.avatarPick = dailyData?.avatar || weeklyData?.avatar || profile?.avatar || AVATAR_LIST[0];
+    }
+  } catch (error) {
+    console.error("Failed to recover profile", error);
+  } finally {
+    clearTimeout(safety);
+    S.recoveryChecked = true;
+    render();
+  }
+}
+
+// 새 날짜 첫 진입: 가장 최근 저장 목록의 미완료를 이어받는다 (원본 carryOverTodos)
+async function runDailyCarry() {
+  const who = `${S.uid}|${S.dayKey}`;
+  if (S.carryFor === who) return;
+  const uid = S.uid;
+  const day = S.dayKey;
+  const carryKey = `todoRoom_dailyCarry_${uid}_${day}`;
+  if (LS.get(carryKey) === "done") {
+    S.carryFor = who;
+    S.carryReady = true;
+    return;
+  }
+  try {
+    const dates = arr(S.remote.historyDates).map((d) => d.date).filter((d) => d && d < day).sort().reverse();
+    let source = null;
+    for (let i = 0; i < dates.length && !source; i += 30) {
+      const paths = dates.slice(i, i + 30).map((d) => `daily/${d}/users/${uid}`);
+      const res = await api("api/batch", { docs: paths });
+      if (res.errors.length) throw new Error("carry source read failed");
+      source = pickCarrySource(paths.map((p) => res.docs[p] || null));
+    }
+    if (S.uid !== uid || S.dayKey !== day) return;
+    S.carryFor = who;
+    const today = cur("daily");
+    if (!source) {
+      if (today.length > 0) LS.set(carryKey, "done");
+      return;
+    }
+    const sourceTodos = arr(source.todos);
+    const carryCandidates = resetTodosForNewDay(sourceTodos);
+    const probe = buildCarryMerge({ remoteToday: today, localTodos: today, sourceTodos, carryCandidates });
+    if (!probe.added) {
+      if (probe.todos.length > 0) LS.set(carryKey, "done");
+      return;
+    }
+    const mineToday = arr(S.remote.daily).find((d) => d.id === uid);
+    const nextAvatar = source.avatar || mineToday?.avatar || S.avatar;
+    if (nextAvatar && nextAvatar !== S.avatar) {
+      S.avatar = nextAvatar;
+      S.avatarPick = nextAvatar;
+      LS.set("todoRoom_avatar", nextAvatar);
+    }
+    void mutate("daily", (todos) =>
+      buildCarryMerge({ remoteToday: todos, localTodos: todos, sourceTodos, carryCandidates }).todos,
+      { tag: "carry" }
+    ).then((ok) => {
+      if (ok) LS.set(carryKey, "done");
+    });
+  } catch (error) {
+    console.error("Failed to carry over daily todos", error);
+  } finally {
+    if (S.uid === uid && S.dayKey === day) S.carryReady = true;
+  }
+}
+
+// 주가 바뀌면 지난주에 끝낸 주간 투두만 정리하고 나머지는 이어받는다 (원본 carryOverWeekly)
+async function runWeeklyReset() {
+  const who = `${S.uid}|${S.weekKey}`;
+  if (S.weeklyResetFor === who) return;
+  const uid = S.uid;
+  const week = S.weekKey;
+  const carryKey = `todoRoom_weeklyReset_${uid}_${week}`;
+  if (LS.get(carryKey) === "done") {
+    S.weeklyResetFor = who;
+    return;
+  }
+  try {
+    const dates = arr(S.remote.historyDates).map((d) => d.date).filter(Boolean);
+    const lookupWeeks = historicalWeekKeys(dates, week, S.legacyKey);
+    let sourceTodos = null;
+    for (let i = 0; i < lookupWeeks.length && sourceTodos === null; i += 30) {
+      const chunk = lookupWeeks.slice(i, i + 30);
+      const res = await api("api/batch", { docs: chunk.map((w) => `weekly/${w}/users/${uid}`) });
+      if (res.errors.length) throw new Error("weekly source read failed");
+      const hit = chunk.map((w) => res.docs[`weekly/${w}/users/${uid}`]).find(Boolean);
+      if (hit) sourceTodos = arr(hit.todos);
+    }
+    if (S.uid !== uid || S.weekKey !== week) return;
+    S.weeklyResetFor = who;
+    const weekStart = weekStartMsFrom(week);
+    const current = cur("weekly");
+    const merged = mergeWeeklyForNewWeek(sourceTodos, current, weekStart);
+    if (sameWeeklyTodos(merged, current)) {
+      LS.set(carryKey, "done");
+      return;
+    }
+    void mutate("weekly", (todos) => mergeWeeklyForNewWeek(sourceTodos, todos, weekStart), { tag: "carry" }).then((ok) => {
+      if (ok) LS.set(carryKey, "done");
+    });
+  } catch (error) {
+    console.error("Failed to carry over weekly todos", error);
+  }
+}
+
+// 열기만 해도 오늘 daily 문서를 남긴다 — 멤버 카드의 존재 근거 (원본 presence)
+async function runPresence() {
+  if (!S.carryReady || !S.nickname) return;
+  const key = `${S.uid}:${S.dayKey}`;
+  if (S.presenceKey === key) return;
+  S.presenceKey = key;
+  const o = own.daily;
+  try {
+    const res = await api("api/presence", {
+      uid: S.uid,
+      nickname: S.nickname,
+      avatar: S.avatar,
+      day: S.dayKey,
+      todos: o.base, // 확인된 목록만. 대기 중인 조작은 이어서 저장된다.
+    });
+    if (own.daily === o && res.doc) {
+      adoptDoc("daily", res.doc);
+      bumpOwnRecord("daily", res.doc);
+    }
+  } catch (error) {
+    S.presenceKey = "";
+    console.error("Failed to mark today presence", error);
+  }
+}
+
+// 어제 이전에 적은 '미리 세우는 TO-DO'를 오늘로 옮긴다 (원본 진입 시 1회 이동).
+// 두 기기가 동시에 옮겨 중복되지 않게, 먼저 내일 문서를 비교 저장으로 비운 쪽만 옮긴다.
+async function runTomorrowMove() {
+  if (!S.carryReady || !S.routineLoaded || !S.membersReady || S.moving) return;
+  const o = own.tomorrow;
+  if (!o.known || o.queue.length || o.saving) return;
+  const planned = o.base;
+  if (!(planned.todos.length && planned.setAt && planned.setAt < S.dayKey)) return;
+  S.moving = true;
+  try {
+    const res = await api("api/save", {
+      kind: "tomorrow",
+      uid: S.uid,
+      nickname: S.nickname,
+      avatar: S.avatar,
+      day: S.dayKey,
+      value: { todos: [], setAt: "" },
+      expect: o.ut ? { updateTime: o.ut } : { exists: false },
+    });
+    if (own.tomorrow !== o) return;
+    adoptDoc("tomorrow", res.doc, { force: true });
+    if (!res.ok) return; // 다른 기기가 먼저 손댔다 — 다음 동기화 때 다시 본다
+    const now = Date.now();
+    const { plain, routineBound } = splitTomorrowTodos(planned.todos);
+    const merged = applyTomorrowRoutineParts(cur("routine").items, routineBound);
+    let nextId = now;
+    const moved = [...plain, ...merged.leftovers].map((t) => {
+      const item = {
+        ...t,
+        id: nextId++,
+        text: formatRoutineTomorrowText(t) || t.text || "",
+        done: false,
+        started: false,
+        completedAt: null,
+        createdAt: now,
+      };
+      delete item.routineId;
+      delete item.routineName;
+      return item;
+    });
+    const pending = { uid: S.uid, day: S.dayKey, moved, routineBound: merged.changed ? routineBound : [] };
+    LS.set(pendingMoveKey(), JSON.stringify(pending));
+    applyPendingMove(pending);
+  } catch (error) {
+    console.error("Failed to move tomorrow into today", error);
+  } finally {
+    S.moving = false;
+    render();
+  }
+}
+
+const pendingMoveKey = () => `todoRoom_lite_pendingMove_${S.uid}`;
+
+// 옮긴 항목은 저장이 확인될 때까지 기기에 적어 둔다(창을 닫아도 다음에 이어서 저장).
+// id로 중복을 막으므로 두 번 적용돼도 한 번만 들어간다.
+function applyPendingMove(pending) {
+  const jobs = [];
+  if (pending.routineBound.length) {
+    jobs.push(mutate("routine", (r) => {
+      const m = applyTomorrowRoutineParts(r.items, pending.routineBound);
+      return m.changed ? { ...r, items: m.items } : r;
+    }));
+  }
+  if (pending.moved.length) {
+    jobs.push(mutate("daily", (todos) => {
+      const ids = new Set(todos.map((t) => String(t.id)));
+      const add = pending.moved.filter((t) => !ids.has(String(t.id)));
+      return add.length ? [...todos, ...add] : todos;
+    }));
+  }
+  void Promise.all(jobs).then((results) => {
+    if (results.every(Boolean)) LS.del(pendingMoveKey());
+  });
+  S.pendingMoveApplied = `${pending.uid}|${pending.day}`;
+}
+
+function flushPendingMove() {
+  const pending = LS.json(pendingMoveKey(), null);
+  if (!pending || pending.uid !== S.uid) return;
+  if (S.pendingMoveApplied === `${pending.uid}|${pending.day}`) return;
+  if (!own.daily.known || !own.routine.known) return;
+  applyPendingMove({ ...pending, moved: arr(pending.moved), routineBound: arr(pending.routineBound) });
+}
+
+/* ───────── 날짜 바뀜 / 폴링 ───────── */
+function checkDayChange() {
+  const nextDay = todayKey();
+  const nextWeek = weekKey();
+  const nextLegacy = legacyWeekKey();
+  if (nextDay === S.dayKey && nextWeek === S.weekKey && nextLegacy === S.legacyKey) return;
+  const weekChanged = nextWeek !== S.weekKey || nextLegacy !== S.legacyKey;
+  S.dayKey = nextDay;
+  S.weekKey = nextWeek;
+  S.legacyKey = nextLegacy;
+  resetOwn("daily");
+  if (weekChanged) resetOwn("weekly");
+  S.carryReady = false;
+  S.dailyReady = false;
+  S.membersReady = false;
+  S.historyView.autoLoaded = false;
+  S.hist = { daily: [], weekly: [], key: "", at: 0 };
+  S.remote = null;
+  render();
+  void sync();
+}
+
+function startLoops() {
+  setInterval(checkDayChange, 10000);
+  setInterval(() => {
+    if (document.visibilityState === "visible") void sync();
+  }, POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      checkDayChange();
+      void sync();
+    }
+  });
+  window.addEventListener("online", () => {
+    KINDS.forEach((k) => { if (own[k].queue.length) scheduleSave(k, 0); });
+    void sync();
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (hasUnsaved()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+}
