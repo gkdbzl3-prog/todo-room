@@ -67,6 +67,52 @@ const actions = {
     render();
   },
 
+  /* ── 해빗(라이트 전용) ── */
+  "add-habit"() {
+    const name = readInput("habit-input").trim().replace(/\s+/g, " ");
+    if (!name) return;
+    clearInput("habit-input");
+    const id = `h${newId()}`;
+    void mutateHabitList((habits) =>
+      habits.some((h) => habitKey(h.name) === habitKey(name)) ? habits : [...habits, { id, name }]
+    );
+  },
+  "habit-edit"(el) {
+    S.ui.habitEditing = el.dataset.id;
+    S.ui.focus = `habit-edit-${el.dataset.id}`;
+    render();
+  },
+  "habit-cancel"() {
+    S.ui.habitEditing = null;
+    render();
+  },
+  "habit-save"(el) {
+    const id = el.dataset.id;
+    const name = readInput(`habit-edit-${id}`).trim().replace(/\s+/g, " ");
+    S.ui.habitEditing = null;
+    if (!name) {
+      render();
+      return;
+    }
+    void mutateHabitList((habits) =>
+      habits.some((h) => !sameStr(h.id, id) && habitKey(h.name) === habitKey(name))
+        ? habits
+        : habits.map((h) => (sameStr(h.id, id) ? { ...h, name } : h))
+    );
+  },
+  "habit-delete"(el) {
+    const id = el.dataset.id;
+    const h = byId(cur("habits").habits, id);
+    if (!h) return;
+    if (!window.confirm(`'${h.name}' 해빗을 지울까요? 이번 달 칸도 함께 지워져요.`)) return;
+    if (sameStr(S.ui.habitEditing, id)) S.ui.habitEditing = null;
+    void mutateHabitList((habits) => habits.filter((x) => !sameStr(x.id, id)));
+  },
+  "habit-month"(el) {
+    S.ui.habitMonth = S.ui.habitMonth === el.dataset.v ? null : el.dataset.v;
+    render();
+  },
+
   /* ── 오늘 ── */
   "add-daily"() {
     const text = readInput("todo-input").trim();
@@ -419,6 +465,14 @@ const actions = {
 };
 
 const changeHandlers = {
+  "habit-pick"(el) {
+    const input = inputEl("habit-input");
+    if (input && el.value) {
+      input.value = el.value;
+      input.focus();
+    }
+    el.value = "";
+  },
   "routine-section"(el) {
     S.ui.routineSection = el.value;
   },

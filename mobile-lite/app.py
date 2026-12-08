@@ -10,6 +10,8 @@
                        같은 닉네임의 다른 uid 문서, 주간 legacy 키, historyDates도
                        원본과 똑같이 함께 쓴다.
 - POST /api/presence : 오늘 daily 문서에 "지금 와 있다"를 남긴다(todos는 건드리지 않음).
+- 해빗(라이트 전용): /api/save의 kind "habits"로 habits/nick_<닉네임> 문서를 쓴다
+                       (해빗 목록 + 달마다 채운 날짜). 읽기는 /api/batch의 docs로.
 - POST /api/notify   : 완수 알림 한 건을 daily/<날짜>/notifications에 남긴다.
                        (원본이 9/27에 뺀 "완수 알림"을 라이트에만 되살렸다. 읽기는
                        /api/batch의 notices로 최근 3건을 받는다.)
@@ -46,7 +48,7 @@ _history_cache = {}
 _history_lock = threading.Lock()
 
 DATE = r"\d{4}-\d{2}-\d{2}"
-COLLECTIONS = rf"(?:(?:daily|weekly)/{DATE}/users|routines|tomorrows|events|challenges|historyDates)"
+COLLECTIONS = rf"(?:(?:daily|weekly)/{DATE}/users|routines|tomorrows|events|challenges|historyDates|habits)"
 COLLECTION_RE = re.compile(rf"^{COLLECTIONS}$")
 DOC_RE = re.compile(rf"^{COLLECTIONS}/[^/\s]{{1,300}}$")
 DATE_RE = re.compile(rf"^{DATE}$")
@@ -390,6 +392,12 @@ def save():
             return bad("bad_value")
         path = f"challenges/{uid}"
         fields = {"nickname": nickname, "avatar": avatar, "challenges": value}
+    elif kind == "habits":
+        if not isinstance(value, dict) or not isinstance(value.get("habits"), list) \
+                or not isinstance(value.get("months"), dict):
+            return bad("bad_value")
+        path = f"habits/{routine_doc_id(nickname)}"
+        fields = {"nickname": nickname, "avatar": avatar, "habits": value["habits"], "months": value["months"]}
     elif kind == "routine":
         if not isinstance(value, dict) or not isinstance(value.get("items"), list):
             return bad("bad_value")

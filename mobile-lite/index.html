@@ -2871,6 +2871,26 @@ input:focus {
     .noti-log-icon { font-size: 13px; flex: 0 0 auto; line-height: 1.3; }
     .noti-log-msg { line-height: 1.4; }
     @keyframes logFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 0.75; transform: translateY(0); } }
+    /* 라이트 전용: 해빗 탭(한 달 칸) */
+    .habit-input-row { display: flex; gap: 6px; margin-bottom: 14px; }
+    .habit-input-row input { flex: 1 1 0; min-width: 0; }
+    .habit-routine-select { width: 84px; }
+    .habit-list { display: flex; flex-direction: column; gap: 12px; }
+    .habit-row { padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+    .habit-row:last-child { padding-bottom: 0; border-bottom: none; }
+    .habit-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-height: 26px; }
+    .habit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; }
+    .habit-count { flex: 0 0 auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+    .habit-icon-btn { flex: 0 0 auto; border: none; background: transparent; color: rgba(255, 255, 255, 0.45); font-size: 13px; padding: 2px 4px; cursor: pointer; line-height: 1; }
+    .habit-edit-input { flex: 1 1 0; min-width: 0; padding: 6px 10px; font-size: 13px; border-radius: 10px; }
+    .habit-cells { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+    .habit-cell { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.45); font-size: 9px; font-variant-numeric: tabular-nums; }
+    .habit-cell.done { background: var(--routine-fill); color: #173326; font-weight: 700; box-shadow: 0 0 6px rgba(107, 208, 166, 0.35); }
+    .habit-cell.today { outline: 1.5px solid rgba(255, 255, 255, 0.85); outline-offset: -1.5px; color: #fff; }
+    .habit-cell.today.done { color: #173326; }
+    .habit-cell.future { opacity: 0.4; }
+    .habit-history-panel { margin-bottom: 16px; }
+    .habit-history-list { margin-top: 14px; }
   </style>
 </head>
 <body>
@@ -4608,6 +4628,8 @@ const S = {
   historyView: { date: null, data: null, weeklyData: null, autoLoaded: false },
   notices: [], // 오늘 완수 알림 최근 3건(ACTIVITY)
   ui: {
+    habitEditing: null, // 이름을 고치는 중인 해빗 id
+    habitMonth: null, // 기록 탭에서 펼친 지난달(YYYY-MM)
     tomorrowOpen: false,
     eventOpen: false,
     eventPublic: false,
@@ -4655,7 +4677,7 @@ async function api(path, body) {
 }
 
 /* ───────── 내 문서(조작 대기열) ───────── */
-const KINDS = ["daily", "weekly", "routine", "tomorrow", "events", "challenges"];
+const KINDS = ["daily", "weekly", "routine", "tomorrow", "events", "challenges", "habits"];
 const DEFAULTS = {
   daily: () => [],
   weekly: () => [],
@@ -4663,6 +4685,7 @@ const DEFAULTS = {
   tomorrow: () => ({ todos: [], setAt: "" }),
   events: () => [],
   challenges: () => [],
+  habits: () => ({ habits: [], months: {} }),
 };
 
 function extract(kind, doc) {
@@ -4679,6 +4702,11 @@ function extract(kind, doc) {
       return arr(doc.events);
     case "challenges":
       return arr(doc.challenges);
+    case "habits":
+      return {
+        habits: arr(doc.habits),
+        months: doc.months && typeof doc.months === "object" && !Array.isArray(doc.months) ? doc.months : {},
+      };
     default:
       return null;
   }
@@ -4733,6 +4761,7 @@ function mutate(kind, fn, { tag = "", force = false } = {}) {
 
 function afterLocalChange(kind) {
   if (kind === "routine") LS.set(`todoRoom:routine:${S.uid}`, JSON.stringify(cur("routine")));
+  if (kind === "daily" || kind === "routine" || kind === "habits") maybeSyncHabits();
   render();
 }
 
@@ -4748,7 +4777,7 @@ function scheduleSave(kind, delay) {
 function canSave(kind) {
   if (!S.confirmed || !S.nickname || !S.remote) return false;
   if (!own[kind].known) return false; // 서버 문서를 한 번은 봐야 비교 저장을 할 수 있다
-  if (kind === "routine" && !routineDocIdFor(S.nickname)) return false;
+  if ((kind === "routine" || kind === "habits") && !routineDocIdFor(S.nickname)) return false;
   return true;
 }
 
@@ -4808,6 +4837,7 @@ async function saveKind(kind) {
   }
   if (own[kind] !== o) return;
   if (kind === "routine") LS.set(`todoRoom:routine:${S.uid}`, JSON.stringify(cur("routine")));
+  maybeSyncHabits();
   render();
   if (o.queue.length) scheduleSave(kind, retryDelay);
 }
@@ -4876,6 +4906,12 @@ function adoptOwnFromRemote() {
     }
   }
 
+  // 해빗(라이트 전용): 루틴처럼 닉네임 기준 문서. 루틴 날짜 넘김보다 먼저 받아 둔다.
+  if (R.habitsDoc !== undefined) {
+    if (R.habitsDoc) adoptDoc("habits", R.habitsDoc);
+    else if (!own.habits.ut) own.habits.known = true;
+  }
+
   // 루틴: 닉네임 기준 문서(nick_<닉네임>)
   if (R.routines) {
     const docId = routineDocIdFor(nickname);
@@ -4935,6 +4971,8 @@ function ensureRoutineRollover() {
   const r = cur("routine");
   if (!r.items.length || (r.doneDate || "") === S.dayKey) return;
   if (own.routine.queue.some((op) => op.tag === "rollover")) return;
+  // 체크를 풀기 전에, 지난날 끝낸 루틴을 그날 해빗 칸에 남긴다(다른 기기·원본 앱에서 끝낸 경우).
+  captureRoutineDayForHabits(r);
   const day = S.dayKey;
   void mutate(
     "routine",
@@ -4962,6 +5000,8 @@ function roomRequest(withChallenges) {
   ];
   if (S.legacyKey !== S.weekKey) lists.push(`weekly/${S.legacyKey}/users`);
   const docs = [];
+  const habitsId = routineDocIdFor(S.nickname);
+  if (habitsId) docs.push(`habits/${habitsId}`);
   if (withChallenges) lists.push("challenges");
   else docs.push(`challenges/${S.uid}`);
   return { lists, docs, notices: S.dayKey };
@@ -4979,7 +5019,7 @@ async function sync() {
   syncCount += 1;
   try {
     const req = roomRequest(false);
-    const fastReq = { lists: req.lists, docs: [], notices: req.notices };
+    const fastReq = { lists: req.lists, docs: req.docs.filter((p) => p.startsWith("habits/")), notices: req.notices };
     const res = await api("api/batch", fastReq);
     if (ctx !== `${S.uid}|${S.nickname}|${S.dayKey}|${S.weekKey}|${S.legacyKey}`) {
       syncAgain = true;
@@ -5063,7 +5103,10 @@ function applyRemote(res, withChallenges) {
     events: keep("events", prev.events),
     historyDates: keep("historyDates", prev.historyDates),
     challengeDoc: undefined,
+    habitsDoc: undefined,
   };
+  const habitsPath = `habits/${routineDocIdFor(S.nickname)}`;
+  if (Object.prototype.hasOwnProperty.call(res.docs || {}, habitsPath)) S.remote.habitsDoc = res.docs[habitsPath];
   if (withChallenges && L("challenges") !== undefined) {
     S.challengesList = L("challenges");
     S.remote.challengeDoc = S.challengesList.find((d) => d.id === S.uid) || null;
@@ -5074,6 +5117,7 @@ function applyRemote(res, withChallenges) {
   if (S.remote.daily) S.dailyReady = true;
   if (S.remote.daily && weeklyByKey[S.weekKey] && weeklyByKey[S.legacyKey]) S.membersReady = true;
   adoptOwnFromRemote();
+  maybeSyncHabits();
 }
 
 /* ───────── 완수 알림 ─────────
@@ -5217,6 +5261,7 @@ function setIdentity({ uid, nickname, avatar }) {
     S.routineLoaded = false;
   } else if (nicknameChanged) {
     resetOwn("routine");
+    resetOwn("habits");
     S.routineLoaded = false;
   }
   S.uid = uid;
@@ -5542,6 +5587,105 @@ function checkDayChange() {
   S.notices = [];
   render();
   void sync();
+}
+
+/* ───────── 해빗(라이트 전용) ─────────
+   해빗마다 이번 달 칸(28~31칸)을 두고, 그날 같은 이름의 루틴(또는 오늘의 TO-DO)을 완료하면
+   그날 칸이 저절로 채워진다. 달이 바뀌면 지난달 칸은 기록 탭으로 가고, 해빗 목록은 그대로
+   새 달의 빈 칸으로 이어진다. 문서: habits/nick_<닉네임>
+     { habits: [{id, name}], months: { "YYYY-MM": { habits: [{id, name}], done: { id: [일, ...] } } } } */
+const habitKey = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+const monthOf = (dayKey) => dayKey.slice(0, 7);
+const dayOf = (dayKey) => Number(dayKey.slice(8, 10));
+
+function daysInMonth(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+// 키 순서와 상관없이 같은 값인지(서버가 돌려주는 맵 순서가 달라도 저장을 반복하지 않게).
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const habitSnapshot = (habits) => habits.map((h) => ({ id: String(h.id), name: String(h.name ?? "") }));
+
+// 순수 함수: ym의 day 칸을 names(완료한 항목 이름들)에 맞춘다. fillOnly면 채우기만 한다.
+// 이번 달(currentYm) 칸은 현재 해빗 목록을 그대로 따르고, 지난달은 그달에 남긴 목록을 지킨다.
+function applyHabitCells(value, { ym, day, names, currentYm, fillOnly = false }) {
+  const habits = arr(value.habits).filter((h) => h && h.id != null);
+  const months = { ...(value.months || {}) };
+  const prev = months[ym] && typeof months[ym] === "object" ? months[ym] : null;
+  const isCurrent = ym === currentYm;
+  const listed = isCurrent || !prev ? habitSnapshot(habits) : habitSnapshot(arr(prev.habits));
+  const done = {};
+  const prevDone = prev && prev.done && typeof prev.done === "object" ? prev.done : {};
+  listed.forEach((h) => {
+    const days = new Set(arr(prevDone[h.id]).map(Number).filter((d) => d >= 1 && d <= 31));
+    if (day) {
+      if (names.has(habitKey(h.name))) days.add(day);
+      else if (!fillOnly) days.delete(day);
+    }
+    if (days.size) done[h.id] = [...days].sort((a, b) => a - b);
+  });
+  months[ym] = { habits: listed, done };
+  return { habits: habitSnapshot(habits), months };
+}
+
+// 오늘 완료한 항목 이름: 루틴(오늘 기준으로 넘어간 것만, off 제외) + 오늘의 TO-DO
+function habitDoneNamesToday() {
+  const names = new Set();
+  const r = cur("routine");
+  if ((r.doneDate || "") === S.dayKey) {
+    r.items.forEach((it) => {
+      if (!it.off && isRoutineItemDone(it)) names.add(habitKey(it.text));
+    });
+  }
+  cur("daily").forEach((t) => {
+    if (t && t.done) names.add(habitKey(t.text));
+  });
+  names.delete("");
+  return names;
+}
+
+function habitsReady() {
+  if (!S.confirmed || !own.habits.known || !own.routine.known || !S.routineLoaded) return false;
+  if (!own.daily.known || !S.dailyReady) return false;
+  const r = cur("routine");
+  return !r.items.length || (r.doneDate || "") === S.dayKey; // 날짜 넘김이 끝난 뒤에만
+}
+
+// 오늘 칸을 실제 완료 상태에 맞춘다(채우기·비우기 모두 자동). 달이 바뀌면 새 달 칸도 여기서 생긴다.
+function maybeSyncHabits() {
+  if (!habitsReady()) return;
+  const value = cur("habits");
+  if (!value.habits.length && !Object.keys(value.months || {}).length) return;
+  const opts = { ym: monthOf(S.dayKey), day: dayOf(S.dayKey), names: habitDoneNamesToday(), currentYm: monthOf(S.dayKey) };
+  if (stableJson(applyHabitCells(value, opts)) === stableJson(value)) return;
+  void mutate("habits", (v) => applyHabitCells(v, opts), { tag: "habitCells" });
+}
+
+// 루틴 날짜 넘김 직전: 지난날(doneDate) 끝낸 루틴을 그날 칸에 채워 둔다(비우지는 않는다).
+function captureRoutineDayForHabits(r) {
+  const past = r.doneDate || "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(past) || past >= S.dayKey || !own.habits.known) return;
+  const names = new Set(r.items.filter((it) => !it.off && isRoutineItemDone(it)).map((it) => habitKey(it.text)));
+  names.delete("");
+  const value = cur("habits");
+  if (!names.size || !value.habits.length) return;
+  const opts = { ym: monthOf(past), day: dayOf(past), names, currentYm: monthOf(S.dayKey), fillOnly: true };
+  if (stableJson(applyHabitCells(value, opts)) === stableJson(value)) return;
+  void mutate("habits", (v) => applyHabitCells(v, opts), { tag: "habitCapture" });
+}
+
+// 해빗 목록을 바꾸는 조작(추가·이름 고치기·지우기): 이번 달 칸과 오늘 칸도 함께 맞춘다.
+function mutateHabitList(fn) {
+  const opts = { ym: monthOf(S.dayKey), day: habitsReady() ? dayOf(S.dayKey) : 0, names: habitDoneNamesToday(), currentYm: monthOf(S.dayKey) };
+  return mutate("habits", (v) => applyHabitCells({ ...v, habits: fn(arr(v.habits)) }, opts));
 }
 
 function startLoops() {
@@ -5870,10 +6014,11 @@ function renderApp(model) {
   if (S.tab === "today") body = renderToday(model);
   else if (S.tab === "challenge") body = renderChallengePanel(model);
   else if (S.tab === "quiz") body = renderQuiz();
-  else body = renderHistoryPanel();
+  else if (S.tab === "habit") body = renderHabitPanel();
+  else body = renderHabitHistory() + renderHistoryPanel();
   return `<main class="room">
 <header class="room-header"><h1>TO-DO ROOM</h1><p>${esc(S.dayKey)}</p><div class="my-info"><span class="my-avatar-header">${esc(S.avatar)}</span><span class="my-nickname">${esc(S.nickname)}</span>${badge}</div></header>
-<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("history", "기록")}</div>
+<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("habit", "해빗")}${tabBtn("history", "기록")}</div>
 ${body}
 </main>`;
 }
@@ -6436,6 +6581,90 @@ function renderQuiz() {
   return `<div class="history-panel"><h2>퀴즈</h2><div class="empty">퀴즈는 문제은행이 커서 라이트 버전에는 넣지 않았어요.<br><br><a href="https://todo-room-dfb69.web.app" target="_blank" rel="noopener" style="color: #fff; font-weight: 700;">원본 TO-DO ROOM에서 풀기 →</a></div></div>`;
 }
 
+/* ───────── 해빗(라이트 전용) ───────── */
+function renderHabitCells(doneDays, ym, todayDay) {
+  const total = daysInMonth(ym);
+  const filled = new Set(arr(doneDays).map(Number));
+  let cells = "";
+  for (let d = 1; d <= total; d += 1) {
+    let cls = "habit-cell";
+    if (filled.has(d)) cls += " done";
+    if (d === todayDay) cls += " today";
+    else if (todayDay && d > todayDay) cls += " future";
+    cells += `<span class="${cls}">${d}</span>`;
+  }
+  return `<div class="habit-cells" aria-hidden="true">${cells}</div>`;
+}
+
+const monthLabel = (ym) => {
+  const [y, m] = ym.split("-");
+  return y === S.dayKey.slice(0, 4) ? `${Number(m)}월` : `${y}년 ${Number(m)}월`;
+};
+
+function renderHabitRow(habit, monthDone, ym, todayDay, editable) {
+  const id = String(habit.id);
+  const days = arr(monthDone[id]);
+  const total = daysInMonth(ym);
+  const editing = editable && sameStr(S.ui.habitEditing, id);
+  const name = editing
+    ? `<input class="habit-edit-input" data-k="habit-edit-${esc(id)}" data-id="${esc(id)}" data-enter="habit-save" data-escape="habit-cancel" value="${esc(habit.name)}" aria-label="해빗 이름"><button type="button" class="btn-small" data-action="habit-save" data-id="${esc(id)}">저장</button>`
+    : `<span class="habit-name">${esc(habit.name)}</span>`;
+  const tools = editable && !editing
+    ? `<button type="button" class="habit-icon-btn" data-action="habit-edit" data-id="${esc(id)}" aria-label="이름 고치기">✎</button><button type="button" class="todo-delete" data-action="habit-delete" data-id="${esc(id)}" aria-label="해빗 삭제">×</button>`
+    : "";
+  return `<div class="habit-row" data-key="hb-${esc(ym)}-${esc(id)}"><div class="habit-head">${name}<span class="habit-count">${days.length}/${total}</span>${tools}</div>${renderHabitCells(days, ym, todayDay)}</div>`;
+}
+
+function renderHabitPanel() {
+  const ym = monthOf(S.dayKey);
+  const value = cur("habits");
+  const monthDone = value.months?.[ym]?.done || {};
+  const habitNames = new Set(value.habits.map((h) => habitKey(h.name)));
+  const routineNames = [];
+  cur("routine").items.forEach((it) => {
+    const text = String(it.text ?? "").trim();
+    if (text && !routineNames.some((n) => habitKey(n) === habitKey(text))) routineNames.push(text);
+  });
+  const options = routineNames
+    .map((n) => `<option value="${esc(n)}"${habitNames.has(habitKey(n)) ? " disabled" : ""}>${esc(n)}</option>`)
+    .join("");
+  let list;
+  if (!own.habits.known) {
+    list = `<div class="member-loading"><div class="member-loading-card"></div></div>`;
+  } else if (!value.habits.length) {
+    list = `<div class="empty">아직 해빗이 없어요. 루틴 항목 이름을 적거나 골라서 추가해 보세요.</div>`;
+  } else {
+    list = `<div class="habit-list">${value.habits.map((h) => renderHabitRow(h, monthDone, ym, dayOf(S.dayKey), true)).join("")}</div>`;
+  }
+  return `<div class="room-layout"><div class="todo-panel habit-panel">
+<h2>해빗 <span class="count-badge">${esc(monthLabel(ym))}</span></h2>
+<p class="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요.</p>
+<div class="habit-input-row"><select class="routine-section-select habit-routine-select" data-change="habit-pick" data-value="" aria-label="루틴에서 고르기"><option value="">루틴 ▾</option>${options}</select><input data-k="habit-input" data-enter="add-habit" placeholder="해빗 이름 (루틴 항목)"><button class="btn-add" data-action="add-habit">추가</button></div>
+${list}
+</div></div>`;
+}
+
+// 기록 탭: 지난달 해빗 칸(달이 바뀌면 이쪽으로 넘어온다)
+function renderHabitHistory() {
+  const currentYm = monthOf(S.dayKey);
+  const months = cur("habits").months || {};
+  const past = Object.keys(months)
+    .filter((ym) => /^\d{4}-\d{2}$/.test(ym) && ym < currentYm && arr(months[ym]?.habits).length)
+    .sort()
+    .reverse();
+  if (!past.length) return "";
+  const open = past.includes(S.ui.habitMonth) ? S.ui.habitMonth : null;
+  const chips = past
+    .map((ym) => `<button class="history-date-btn ${open === ym ? "active" : ""}" data-action="habit-month" data-v="${esc(ym)}">${esc(monthLabel(ym))}</button>`)
+    .join("");
+  const body = open
+    ? `<div class="habit-list habit-history-list">${arr(months[open].habits)
+        .map((h) => renderHabitRow(h, months[open].done || {}, open, 0, false))
+        .join("")}</div>`
+    : "";
+  return `<div class="history-panel habit-history-panel"><h2>지난 해빗</h2><div class="history-dates">${chips}</div>${body}</div>`;
+}
+
 /* ───────── 기록 ───────── */
 function renderHistoryPanel() {
   const dates = arr(S.remote?.historyDates)
@@ -6563,6 +6792,52 @@ const actions = {
     S.tab = el.dataset.v;
     if (S.tab === "history" && !S.historyView.autoLoaded) autoLoadHistory();
     if (S.tab === "challenge") void sync();
+    render();
+  },
+
+  /* ── 해빗(라이트 전용) ── */
+  "add-habit"() {
+    const name = readInput("habit-input").trim().replace(/\s+/g, " ");
+    if (!name) return;
+    clearInput("habit-input");
+    const id = `h${newId()}`;
+    void mutateHabitList((habits) =>
+      habits.some((h) => habitKey(h.name) === habitKey(name)) ? habits : [...habits, { id, name }]
+    );
+  },
+  "habit-edit"(el) {
+    S.ui.habitEditing = el.dataset.id;
+    S.ui.focus = `habit-edit-${el.dataset.id}`;
+    render();
+  },
+  "habit-cancel"() {
+    S.ui.habitEditing = null;
+    render();
+  },
+  "habit-save"(el) {
+    const id = el.dataset.id;
+    const name = readInput(`habit-edit-${id}`).trim().replace(/\s+/g, " ");
+    S.ui.habitEditing = null;
+    if (!name) {
+      render();
+      return;
+    }
+    void mutateHabitList((habits) =>
+      habits.some((h) => !sameStr(h.id, id) && habitKey(h.name) === habitKey(name))
+        ? habits
+        : habits.map((h) => (sameStr(h.id, id) ? { ...h, name } : h))
+    );
+  },
+  "habit-delete"(el) {
+    const id = el.dataset.id;
+    const h = byId(cur("habits").habits, id);
+    if (!h) return;
+    if (!window.confirm(`'${h.name}' 해빗을 지울까요? 이번 달 칸도 함께 지워져요.`)) return;
+    if (sameStr(S.ui.habitEditing, id)) S.ui.habitEditing = null;
+    void mutateHabitList((habits) => habits.filter((x) => !sameStr(x.id, id)));
+  },
+  "habit-month"(el) {
+    S.ui.habitMonth = S.ui.habitMonth === el.dataset.v ? null : el.dataset.v;
     render();
   },
 
@@ -6918,6 +7193,14 @@ const actions = {
 };
 
 const changeHandlers = {
+  "habit-pick"(el) {
+    const input = inputEl("habit-input");
+    if (input && el.value) {
+      input.value = el.value;
+      input.focus();
+    }
+    el.value = "";
+  },
   "routine-section"(el) {
     S.ui.routineSection = el.value;
   },

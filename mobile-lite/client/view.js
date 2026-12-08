@@ -301,10 +301,11 @@ function renderApp(model) {
   if (S.tab === "today") body = renderToday(model);
   else if (S.tab === "challenge") body = renderChallengePanel(model);
   else if (S.tab === "quiz") body = renderQuiz();
-  else body = renderHistoryPanel();
+  else if (S.tab === "habit") body = renderHabitPanel();
+  else body = renderHabitHistory() + renderHistoryPanel();
   return `<main class="room">
 <header class="room-header"><h1>TO-DO ROOM</h1><p>${esc(S.dayKey)}</p><div class="my-info"><span class="my-avatar-header">${esc(S.avatar)}</span><span class="my-nickname">${esc(S.nickname)}</span>${badge}</div></header>
-<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("history", "기록")}</div>
+<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("habit", "해빗")}${tabBtn("history", "기록")}</div>
 ${body}
 </main>`;
 }
@@ -865,6 +866,90 @@ function renderChallengePanel(model) {
 /* ───────── 퀴즈: 문제은행(수 MB)이 원본 앱 번들에 들어 있어 라이트 버전에선 원본으로 보낸다 ───────── */
 function renderQuiz() {
   return `<div class="history-panel"><h2>퀴즈</h2><div class="empty">퀴즈는 문제은행이 커서 라이트 버전에는 넣지 않았어요.<br><br><a href="https://todo-room-dfb69.web.app" target="_blank" rel="noopener" style="color: #fff; font-weight: 700;">원본 TO-DO ROOM에서 풀기 →</a></div></div>`;
+}
+
+/* ───────── 해빗(라이트 전용) ───────── */
+function renderHabitCells(doneDays, ym, todayDay) {
+  const total = daysInMonth(ym);
+  const filled = new Set(arr(doneDays).map(Number));
+  let cells = "";
+  for (let d = 1; d <= total; d += 1) {
+    let cls = "habit-cell";
+    if (filled.has(d)) cls += " done";
+    if (d === todayDay) cls += " today";
+    else if (todayDay && d > todayDay) cls += " future";
+    cells += `<span class="${cls}">${d}</span>`;
+  }
+  return `<div class="habit-cells" aria-hidden="true">${cells}</div>`;
+}
+
+const monthLabel = (ym) => {
+  const [y, m] = ym.split("-");
+  return y === S.dayKey.slice(0, 4) ? `${Number(m)}월` : `${y}년 ${Number(m)}월`;
+};
+
+function renderHabitRow(habit, monthDone, ym, todayDay, editable) {
+  const id = String(habit.id);
+  const days = arr(monthDone[id]);
+  const total = daysInMonth(ym);
+  const editing = editable && sameStr(S.ui.habitEditing, id);
+  const name = editing
+    ? `<input class="habit-edit-input" data-k="habit-edit-${esc(id)}" data-id="${esc(id)}" data-enter="habit-save" data-escape="habit-cancel" value="${esc(habit.name)}" aria-label="해빗 이름"><button type="button" class="btn-small" data-action="habit-save" data-id="${esc(id)}">저장</button>`
+    : `<span class="habit-name">${esc(habit.name)}</span>`;
+  const tools = editable && !editing
+    ? `<button type="button" class="habit-icon-btn" data-action="habit-edit" data-id="${esc(id)}" aria-label="이름 고치기">✎</button><button type="button" class="todo-delete" data-action="habit-delete" data-id="${esc(id)}" aria-label="해빗 삭제">×</button>`
+    : "";
+  return `<div class="habit-row" data-key="hb-${esc(ym)}-${esc(id)}"><div class="habit-head">${name}<span class="habit-count">${days.length}/${total}</span>${tools}</div>${renderHabitCells(days, ym, todayDay)}</div>`;
+}
+
+function renderHabitPanel() {
+  const ym = monthOf(S.dayKey);
+  const value = cur("habits");
+  const monthDone = value.months?.[ym]?.done || {};
+  const habitNames = new Set(value.habits.map((h) => habitKey(h.name)));
+  const routineNames = [];
+  cur("routine").items.forEach((it) => {
+    const text = String(it.text ?? "").trim();
+    if (text && !routineNames.some((n) => habitKey(n) === habitKey(text))) routineNames.push(text);
+  });
+  const options = routineNames
+    .map((n) => `<option value="${esc(n)}"${habitNames.has(habitKey(n)) ? " disabled" : ""}>${esc(n)}</option>`)
+    .join("");
+  let list;
+  if (!own.habits.known) {
+    list = `<div class="member-loading"><div class="member-loading-card"></div></div>`;
+  } else if (!value.habits.length) {
+    list = `<div class="empty">아직 해빗이 없어요. 루틴 항목 이름을 적거나 골라서 추가해 보세요.</div>`;
+  } else {
+    list = `<div class="habit-list">${value.habits.map((h) => renderHabitRow(h, monthDone, ym, dayOf(S.dayKey), true)).join("")}</div>`;
+  }
+  return `<div class="room-layout"><div class="todo-panel habit-panel">
+<h2>해빗 <span class="count-badge">${esc(monthLabel(ym))}</span></h2>
+<p class="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요.</p>
+<div class="habit-input-row"><select class="routine-section-select habit-routine-select" data-change="habit-pick" data-value="" aria-label="루틴에서 고르기"><option value="">루틴 ▾</option>${options}</select><input data-k="habit-input" data-enter="add-habit" placeholder="해빗 이름 (루틴 항목)"><button class="btn-add" data-action="add-habit">추가</button></div>
+${list}
+</div></div>`;
+}
+
+// 기록 탭: 지난달 해빗 칸(달이 바뀌면 이쪽으로 넘어온다)
+function renderHabitHistory() {
+  const currentYm = monthOf(S.dayKey);
+  const months = cur("habits").months || {};
+  const past = Object.keys(months)
+    .filter((ym) => /^\d{4}-\d{2}$/.test(ym) && ym < currentYm && arr(months[ym]?.habits).length)
+    .sort()
+    .reverse();
+  if (!past.length) return "";
+  const open = past.includes(S.ui.habitMonth) ? S.ui.habitMonth : null;
+  const chips = past
+    .map((ym) => `<button class="history-date-btn ${open === ym ? "active" : ""}" data-action="habit-month" data-v="${esc(ym)}">${esc(monthLabel(ym))}</button>`)
+    .join("");
+  const body = open
+    ? `<div class="habit-list habit-history-list">${arr(months[open].habits)
+        .map((h) => renderHabitRow(h, months[open].done || {}, open, 0, false))
+        .join("")}</div>`
+    : "";
+  return `<div class="history-panel habit-history-panel"><h2>지난 해빗</h2><div class="history-dates">${chips}</div>${body}</div>`;
 }
 
 /* ───────── 기록 ───────── */

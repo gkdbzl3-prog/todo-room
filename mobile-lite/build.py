@@ -254,6 +254,26 @@ __CSS__
     .noti-log-icon { font-size: 13px; flex: 0 0 auto; line-height: 1.3; }
     .noti-log-msg { line-height: 1.4; }
     @keyframes logFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 0.75; transform: translateY(0); } }
+    /* 라이트 전용: 해빗 탭(한 달 칸) */
+    .habit-input-row { display: flex; gap: 6px; margin-bottom: 14px; }
+    .habit-input-row input { flex: 1 1 0; min-width: 0; }
+    .habit-routine-select { width: 84px; }
+    .habit-list { display: flex; flex-direction: column; gap: 12px; }
+    .habit-row { padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+    .habit-row:last-child { padding-bottom: 0; border-bottom: none; }
+    .habit-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-height: 26px; }
+    .habit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700; }
+    .habit-count { flex: 0 0 auto; font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }
+    .habit-icon-btn { flex: 0 0 auto; border: none; background: transparent; color: rgba(255, 255, 255, 0.45); font-size: 13px; padding: 2px 4px; cursor: pointer; line-height: 1; }
+    .habit-edit-input { flex: 1 1 0; min-width: 0; padding: 6px 10px; font-size: 13px; border-radius: 10px; }
+    .habit-cells { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+    .habit-cell { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.45); font-size: 9px; font-variant-numeric: tabular-nums; }
+    .habit-cell.done { background: var(--routine-fill); color: #173326; font-weight: 700; box-shadow: 0 0 6px rgba(107, 208, 166, 0.35); }
+    .habit-cell.today { outline: 1.5px solid rgba(255, 255, 255, 0.85); outline-offset: -1.5px; color: #fff; }
+    .habit-cell.today.done { color: #173326; }
+    .habit-cell.future { opacity: 0.4; }
+    .habit-history-panel { margin-bottom: 16px; }
+    .habit-history-list { margin-top: 14px; }
   </style>
 </head>
 <body>
