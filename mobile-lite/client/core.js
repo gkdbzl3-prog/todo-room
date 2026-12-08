@@ -456,6 +456,12 @@ function ensureRoutineRollover() {
 let syncing = false;
 let syncAgain = false;
 let syncCount = 0;
+// 내일 예약 지우기의 결과를 모를 때(응답 유실) 판단 근거로 쓴다. 이 페이지가 서버의 예약 목록을
+// 몇 번 받았는지 센다 — 요청 '뒤에' 받은 목록이어야 요청 결과를 반영하고 있다.
+const PAGE_ID = uuid4();
+let remoteSeq = 0;
+// 예약이 그대로 남아 있어도 이만큼은 기다린다(서버가 늦게 반영하는 경우. 서버 쪽 대기 한도는 10초).
+const MOVE_SETTLE_MS = 20000;
 
 function roomRequest(withChallenges) {
   const lists = [
@@ -586,6 +592,7 @@ function applyRemote(res, withChallenges) {
   if (S.remote.daily && weeklyByKey[S.weekKey] && weeklyByKey[S.legacyKey]) S.membersReady = true;
   adoptOwnFromRemote();
   maybeSyncHabits();
+  if (L("tomorrows") !== undefined) remoteSeq += 1;
 }
 
 /* ───────── 완수 알림 ─────────
@@ -664,8 +671,8 @@ async function runFlows() {
     await runDailyCarry();
     await runWeeklyReset();
     await runPresence();
+    flushPendingMove(); // 결과를 몰랐던 앞선 이동을 먼저 정리하고, 그다음 새 이동을 본다
     await runTomorrowMove();
-    flushPendingMove();
   } catch (error) {
     console.warn("flow failed", error);
   } finally {
@@ -843,6 +850,12 @@ async function runDailyCarry() {
     S.carryReady = true;
     return;
   }
+  if (!Array.isArray(S.remote.historyDates)) {
+    // 날짜 목록을 못 읽었다. 빈 목록으로 보고 '이월 끝'으로 적으면 어제 남은 일을 영영 놓친다.
+    // 다음 동기화 때 다시 본다. 원본처럼 이 실패가 뒤 흐름(접속 표시·예약 이동)까지 막지는 않는다.
+    S.carryReady = true;
+    return;
+  }
   try {
     const dates = arr(S.remote.historyDates).map((d) => d.date).filter((d) => d && d < day).sort().reverse();
     let source = null;
@@ -897,6 +910,7 @@ async function runWeeklyReset() {
     S.weeklyResetFor = who;
     return;
   }
+  if (!Array.isArray(S.remote.historyDates)) return; // 날짜 목록을 읽은 뒤에 한다(위 이월과 같은 이유)
   try {
     const dates = arr(S.remote.historyDates).map((d) => d.date).filter(Boolean);
     const lookupWeeks = historicalWeekKeys(dates, week, S.legacyKey);
@@ -956,9 +970,14 @@ async function runTomorrowMove() {
   if (!S.carryReady || !S.routineLoaded || !S.membersReady || S.moving) return;
   const o = own.tomorrow;
   if (!o.known || o.queue.length || o.saving) return;
+  if (LS.get(pendingMoveKey())) return; // 앞선 이동을 아직 정리 중이다(flushPendingMove가 끝낸다)
   const planned = o.base;
   if (!(planned.todos.length && planned.setAt && planned.setAt < S.dayKey)) return;
   S.moving = true;
+  // 서버의 예약을 지우기 '전에' 옮길 내용을 기기에 적어 둔다. 지우기는 반영됐는데 응답을
+  // 못 받았거나 그 사이 창이 닫혀도, 다음 동기화 때 이 기록으로 이어서 옮긴다.
+  const pending = prepareMove(planned, o.ut);
+  LS.set(pendingMoveKey(), JSON.stringify(pending));
   try {
     const res = await api("api/save", {
       kind: "tomorrow",
@@ -969,31 +988,18 @@ async function runTomorrowMove() {
       value: { todos: [], setAt: "" },
       expect: o.ut ? { updateTime: o.ut } : { exists: false },
     });
-    if (own.tomorrow !== o) return;
+    if (own.tomorrow !== o) return; // 사용자가 바뀌었다 — 남은 기록은 flushPendingMove가 정리
     adoptDoc("tomorrow", res.doc, { force: true });
-    if (!res.ok) return; // 다른 기기가 먼저 손댔다 — 다음 동기화 때 다시 본다
-    const now = Date.now();
-    const { plain, routineBound } = splitTomorrowTodos(planned.todos);
-    const merged = applyTomorrowRoutineParts(cur("routine").items, routineBound);
-    let nextId = now;
-    const moved = [...plain, ...merged.leftovers].map((t) => {
-      const item = {
-        ...t,
-        id: nextId++,
-        text: formatRoutineTomorrowText(t) || t.text || "",
-        done: false,
-        started: false,
-        completedAt: null,
-        createdAt: now,
-      };
-      delete item.routineId;
-      delete item.routineName;
-      return item;
-    });
-    const pending = { uid: S.uid, day: S.dayKey, moved, routineBound: merged.changed ? routineBound : [] };
+    if (!res.ok) {
+      // 지우기가 반영되지 않았다(다른 기기가 먼저 손댔다). 옮기지 않고 다음 동기화 때 다시 본다.
+      LS.del(pendingMoveKey());
+      return;
+    }
+    pending.state = "committed";
     LS.set(pendingMoveKey(), JSON.stringify(pending));
     applyPendingMove(pending);
   } catch (error) {
+    // 결과를 모른다(응답 유실 등). 기록을 남겨 두고 다음 동기화 때 서버의 예약 문서로 판단한다.
     console.error("Failed to move tomorrow into today", error);
   } finally {
     S.moving = false;
@@ -1003,8 +1009,43 @@ async function runTomorrowMove() {
 
 const pendingMoveKey = () => `todoRoom_lite_pendingMove_${S.uid}`;
 
+// 원본과 같은 규칙으로 옮길 내용을 만든다(루틴에 묶인 예약은 그 루틴 detail로, 나머지는 오늘 투두로).
+function prepareMove(planned, fromUt) {
+  const now = Date.now();
+  const { plain, routineBound } = splitTomorrowTodos(planned.todos);
+  const merged = applyTomorrowRoutineParts(cur("routine").items, routineBound);
+  let nextId = now;
+  const moved = [...plain, ...merged.leftovers].map((t) => {
+    const item = {
+      ...t,
+      id: nextId++,
+      text: formatRoutineTomorrowText(t) || t.text || "",
+      done: false,
+      started: false,
+      completedAt: null,
+      createdAt: now,
+    };
+    delete item.routineId;
+    delete item.routineName;
+    return item;
+  });
+  return {
+    state: "prepared",
+    page: PAGE_ID,
+    seq: remoteSeq,
+    at: now,
+    uid: S.uid,
+    day: S.dayKey,
+    fromUt: fromUt || "",
+    plannedIds: planned.todos.map((t) => String(t.id)),
+    moved,
+    routineBound: merged.changed ? routineBound : [],
+  };
+}
+
 // 옮긴 항목은 저장이 확인될 때까지 기기에 적어 둔다(창을 닫아도 다음에 이어서 저장).
-// id로 중복을 막으므로 두 번 적용돼도 한 번만 들어간다.
+// id로 중복을 막으므로 두 번 적용돼도 한 번만 들어간다(루틴 detail도 같은 조각은 한 번만 붙는다).
+// 결과를 몰랐던 이동(recovered)은 다른 기기가 대신 옮겼을 수도 있어, 같은 글이 이미 있으면 넣지 않는다.
 function applyPendingMove(pending) {
   const jobs = [];
   if (pending.routineBound.length) {
@@ -1016,7 +1057,8 @@ function applyPendingMove(pending) {
   if (pending.moved.length) {
     jobs.push(mutate("daily", (todos) => {
       const ids = new Set(todos.map((t) => String(t.id)));
-      const add = pending.moved.filter((t) => !ids.has(String(t.id)));
+      const texts = pending.recovered ? new Set(todos.map((t) => habitKey(t.text))) : null;
+      const add = pending.moved.filter((t) => !ids.has(String(t.id)) && !(texts && texts.has(habitKey(t.text))));
       return add.length ? [...todos, ...add] : todos;
     }));
   }
@@ -1027,10 +1069,31 @@ function applyPendingMove(pending) {
 }
 
 function flushPendingMove() {
+  if (S.moving) return;
   const pending = LS.json(pendingMoveKey(), null);
   if (!pending || pending.uid !== S.uid) return;
-  if (S.pendingMoveApplied === `${pending.uid}|${pending.day}`) return;
   if (!own.daily.known || !own.routine.known) return;
+  if (pending.state === "prepared") {
+    // 예약 지우기의 결과를 모른다. 요청 뒤에 받은 서버의 예약 문서로 판단한다.
+    if (pending.page === PAGE_ID && remoteSeq <= pending.seq) return;
+    const t = own.tomorrow;
+    if (!t.known || t.queue.length || t.saving) return;
+    const plannedIds = new Set(arr(pending.plannedIds).map(String));
+    const untouched = (t.ut || "") === (pending.fromUt || "");
+    const stillThere = arr(t.base.todos).some((x) => plannedIds.has(String(x.id)));
+    if (untouched || stillThere) {
+      // 지워지지 않았다 → 기록을 버리고 평소 흐름(runTomorrowMove)이 다시 옮긴다.
+      // 다만 문서가 그대로면 서버가 늦게 반영할 수도 있어 잠깐 더 기다린다.
+      if (untouched && Date.now() - (Number(pending.at) || 0) < MOVE_SETTLE_MS) return;
+      LS.del(pendingMoveKey());
+      return;
+    }
+    // 예약이 서버에서 빠졌다 → 이 기록대로 옮긴다.
+    pending.state = "committed";
+    pending.recovered = true;
+    LS.set(pendingMoveKey(), JSON.stringify(pending));
+  }
+  if (S.pendingMoveApplied === `${pending.uid}|${pending.day}`) return;
   applyPendingMove({ ...pending, moved: arr(pending.moved), routineBound: arr(pending.routineBound) });
 }
 
