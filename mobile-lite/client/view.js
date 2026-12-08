@@ -291,10 +291,7 @@ function buildModel() {
 
 /* ───────── 화면 조각 ───────── */
 function renderApp(model) {
-  if (!S.confirmed && !S.recoveryChecked) {
-    return `<main class="room"><div class="nickname-setup"><h1>TO-DO ROOM</h1><p class="setup-desc">기존 데이터 찾는 중...</p></div></main>`;
-  }
-  if (!S.confirmed) return renderSetup();
+  if (!S.confirmed || S.picker.open) return renderPicker();
   const tabBtn = (id, label) =>
     `<button class="tab-btn ${S.tab === id ? "active" : ""}" data-action="tab" data-v="${id}">${label}</button>`;
   const badge = model.badge.emoji
@@ -312,18 +309,27 @@ ${body}
 </main>`;
 }
 
-function renderSetup() {
-  const avatars = AVATAR_LIST.map(
-    (em) =>
-      `<button class="avatar-option ${S.avatarPick === em ? "selected" : ""}" data-action="pick-avatar" data-v="${esc(em)}">${esc(em)}</button>`
-  ).join("");
+function renderPicker() {
+  const P = S.picker;
+  let body;
+  if (P.loading && !P.members.length) {
+    body = `<p class="setup-desc">멤버를 불러오는 중...</p>`;
+  } else if (P.error) {
+    body = `<p class="setup-desc">멤버 목록을 불러오지 못했어요</p><button class="btn-primary" data-action="pick-retry">다시 시도</button>`;
+  } else if (!P.members.length) {
+    body = `<p class="setup-desc">아직 방에 멤버가 없어요</p>`;
+  } else {
+    const items = P.members.map((m) => {
+      const current = S.confirmed && m.nickname === S.nickname;
+      return `<button class="member-pick${current ? " current" : ""}" data-key="${esc(m.nickname)}" data-action="pick-member" data-nick="${esc(m.nickname)}" data-avatar="${esc(m.avatar)}" data-uid="${esc(m.uid)}"><span class="member-pick-avatar">${esc(m.avatar)}</span><span class="member-pick-name">${esc(m.nickname)}</span></button>`;
+    }).join("");
+    body = `<p class="setup-desc">누구인지 골라 주세요</p><div class="member-pick-list">${items}</div>`;
+  }
+  const cancel = S.confirmed ? `<button class="btn-small" data-action="pick-cancel">취소</button>` : "";
   return `<main class="room"><div class="nickname-setup">
 <h1>TO-DO ROOM</h1>
-<p class="setup-desc">아바타와 닉네임을 설정하세요</p>
-<div class="avatar-preview">${esc(S.avatarPick)}</div>
-<div class="avatar-grid">${avatars}</div>
-<input value="${esc(S.nickInput)}" data-k="nick-input" data-enter="confirm-nickname" placeholder="닉네임 입력" class="nickname-input">
-<button class="btn-primary" data-action="confirm-nickname">입장하기</button>
+${body}
+${cancel}
 </div></main>`;
 }
 
@@ -408,7 +414,7 @@ ${
 
   return `<div class="room-layout">
 <section class="my-panel my-panel-input"><div class="me-card">
-<div class="me-card-header"><span class="me-label">내 프로필</span><button class="btn-small" data-action="change-nickname">닉네임 변경</button></div>
+<div class="me-card-header"><span class="me-label">내 프로필</span><button class="btn-small" data-action="change-member">멤버 변경</button></div>
 <div class="me-nickname-display"><span class="me-avatar-inline">${esc(S.avatar)}</span>${esc(S.nickname)}</div>
 <div class="todo-input-row"><input data-k="todo-input" data-enter="add-daily" placeholder="오늘 할일 입력 (예: [집안일] 빨래)"><button class="btn-add" data-action="add-daily">추가</button></div>
 </div></section>

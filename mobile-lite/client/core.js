@@ -72,8 +72,9 @@ const S = {
   nickname: savedNickname,
   avatar: savedAvatar,
   confirmed: !!savedNickname,
-  recoveryChecked: !!savedNickname,
   nickInput: savedNickname,
+  // 닉네임 입력 대신 방에 있는 멤버 중에서 골라 들어간다(피클 안에서만 쓰는 버전).
+  picker: { open: false, loading: false, error: false, members: [] },
   avatarPick: savedAvatar || AVATAR_LIST[0],
   dayKey: todayKey(),
   weekKey: weekKey(),
@@ -633,7 +634,7 @@ function setIdentity({ uid, nickname, avatar }) {
   S.avatarPick = avatar || AVATAR_LIST[0];
   S.nickInput = nickname;
   S.confirmed = true;
-  S.recoveryChecked = true;
+  S.picker.open = false;
   LS.set("todoRoom_uid", uid);
   LS.set("todoRoom_nickname", nickname);
   LS.set("todoRoom_avatar", avatar || "");
@@ -649,7 +650,7 @@ function setIdentity({ uid, nickname, avatar }) {
 }
 
 // 닉네임 확정/변경: 같은 닉네임이 이미 있으면 그 uid에 연결 (원본 resolveNicknameSession)
-async function resolveNicknameSession(rawNickname, fallbackAvatar) {
+async function resolveNicknameSession(rawNickname, fallbackAvatar, fallbackUid = "") {
   const nickname = normalizeNickname(rawNickname);
   if (!nickname) return false;
   try {
@@ -665,55 +666,65 @@ async function resolveNicknameSession(rawNickname, fallbackAvatar) {
     });
     const bestMatch = matches.reduce((best, c) => (best ? choosePreferredNicknameMatch(best, c) : c), null);
     setIdentity({
-      uid: bestMatch?.id || S.uid,
+      uid: bestMatch?.id || fallbackUid || S.uid,
       nickname,
       avatar: bestMatch?.avatar || fallbackAvatar || S.avatar || AVATAR_LIST[0],
     });
     return true;
   } catch (error) {
     console.error("Nickname resolve failed:", error);
-    setIdentity({ uid: S.uid, nickname, avatar: fallbackAvatar || S.avatar || AVATAR_LIST[0] });
+    setIdentity({ uid: fallbackUid || S.uid, nickname, avatar: fallbackAvatar || S.avatar || AVATAR_LIST[0] });
     return false;
   }
 }
 
 // 로컬 프로필이 비었을 때 기존 uuid로 닉네임/아바타를 찾아 설정 화면에 미리 채운다.
-async function recoverProfile() {
-  const uid = S.uid;
-  const safety = setTimeout(() => {
-    S.recoveryChecked = true;
-    render();
-  }, 8000);
+// 멤버 고르기 화면에 띄울 사람들: 오늘/이번 주 문서, 최근 30일 일간 기록, 최근 30일 안에
+// 쓴 루틴·이벤트 문서의 닉네임. 같은 닉네임은 하나로 묶고 최근에 쓴 사람부터 보여 준다.
+async function loadPickerMembers() {
+  S.picker.loading = true;
+  S.picker.error = false;
+  render();
   try {
-    const docs = [`daily/${S.dayKey}/users/${uid}`, `weekly/${S.weekKey}/users/${uid}`];
-    if (S.legacyKey !== S.weekKey) docs.push(`weekly/${S.legacyKey}/users/${uid}`);
-    const res = await api("api/batch", { docs, lists: ["historyDates"] });
-    const dailyData = res.docs[docs[0]] || null;
-    const weeklyData = docs.slice(1).map((p) => res.docs[p]).filter(Boolean).reduce(
-      (best, c) => (!best ? c : choosePreferredRecord({ ...best, todos: arr(best.todos) }, { ...c, todos: arr(c.todos) }) === c ? c : best),
-      null
-    );
-    let profile = dailyData || weeklyData;
-    if (!profile) {
-      const dates = arr(res.lists.historyDates).map((d) => d.date).filter(Boolean).sort().reverse().slice(0, 120);
-      for (let i = 0; i < dates.length && !profile; i += 40) {
-        const chunk = dates.slice(i, i + 40).map((d) => `daily/${d}/users/${uid}`);
-        const found = await api("api/batch", { docs: chunk });
-        profile = chunk.map((p) => found.docs[p]).find(Boolean) || null;
-      }
+    const lists = [`daily/${S.dayKey}/users`, `weekly/${S.weekKey}/users`, "routines", "events"];
+    if (S.legacyKey !== S.weekKey) lists.push(`weekly/${S.legacyKey}/users`);
+    const res = await api("api/batch", { lists: [...lists, "historyDates"] });
+    const since = shiftDateKey(S.dayKey, -30);
+    const dates = arr(res.lists.historyDates).map((d) => d.date)
+      .filter((d) => d && d < S.dayKey && d >= since).sort().reverse();
+    let history = [];
+    if (dates.length) {
+      const h = await api("api/batch", { historyLists: dates.map((d) => `daily/${d}/users`) });
+      history = Object.values(h.lists || {}).flatMap(arr);
     }
-    const nickname = profile?.nickname?.trim();
-    if (nickname && !S.confirmed) {
-      S.nickInput = nickname;
-      S.avatarPick = dailyData?.avatar || weeklyData?.avatar || profile?.avatar || AVATAR_LIST[0];
-    }
+    S.picker.members = pickerMembersFrom([...lists.flatMap((p) => arr(res.lists[p])), ...history]);
+    S.picker.error = !S.picker.members.length && res.errors.length > 0;
   } catch (error) {
-    console.error("Failed to recover profile", error);
+    console.error("Failed to load members", error);
+    S.picker.error = true;
   } finally {
-    clearTimeout(safety);
-    S.recoveryChecked = true;
+    S.picker.loading = false;
     render();
   }
+}
+
+function pickerMembersFrom(docs) {
+  const docMs = (d) => (typeof d?._uk === "string" && d._uk.length > 6 ? Number(d._uk.slice(0, -6)) : 0);
+  const cutoff = Date.now() - 30 * 86400000;
+  const byNick = new Map();
+  for (const d of docs) {
+    const nickname = normalizeNickname(d?.nickname || "");
+    const at = docMs(d);
+    if (!nickname || at < cutoff) continue;
+    const m = byNick.get(nickname) || { nickname, avatar: "", avatarAt: -1, uid: "", uidAt: -1, at: 0 };
+    if (d.avatar && at > m.avatarAt) { m.avatar = d.avatar; m.avatarAt = at; }
+    if (isValidUid(d.id) && at > m.uidAt) { m.uid = d.id; m.uidAt = at; }
+    m.at = Math.max(m.at, at);
+    byNick.set(nickname, m);
+  }
+  return [...byNick.values()]
+    .sort((a, b) => b.at - a.at || a.nickname.localeCompare(b.nickname, "ko"))
+    .map(({ nickname, avatar, uid }) => ({ nickname, avatar: avatar || AVATAR_LIST[0], uid }));
 }
 
 // 새 날짜 첫 진입: 가장 최근 저장 목록의 미완료를 이어받는다 (원본 carryOverTodos)

@@ -175,6 +175,15 @@ HEAD = """<!doctype html>
   <style>
 __CSS__
   </style>
+  <style>
+    /* 라이트 전용: 닉네임 입력 대신 멤버를 골라 들어가는 첫 화면 */
+    .member-pick-list { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 300px; }
+    .member-pick { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border-radius: 14px; border: 2px solid transparent; background: #fce5e5; color: #1f1a24; font-size: 16px; font-weight: 700; text-align: left; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); transition: transform 0.1s; }
+    .member-pick:active { transform: scale(0.97); }
+    .member-pick.current { border-color: #db3f24; }
+    .member-pick-avatar { font-size: 24px; line-height: 1; }
+    .member-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  </style>
 </head>
 <body>
   <div id="root">

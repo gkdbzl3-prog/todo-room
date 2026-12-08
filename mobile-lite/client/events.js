@@ -38,21 +38,25 @@ const routineMap = (id, fn) => (r) => ({ ...r, items: mapById(r.items, id, fn) }
 
 const actions = {
   /* ── 닉네임 설정 ── */
-  "pick-avatar"(el) {
-    S.avatarPick = el.dataset.v;
-    S.nickInput = readInput("nick-input");
+  async "pick-member"(el) {
+    if (S.picker.busy) return;
+    S.picker.busy = true;
+    try {
+      await resolveNicknameSession(el.dataset.nick, el.dataset.avatar, isValidUid(el.dataset.uid) ? el.dataset.uid : "");
+    } finally {
+      S.picker.busy = false;
+    }
+  },
+  "pick-cancel"() {
+    S.picker.open = false;
     render();
   },
-  async "confirm-nickname"() {
-    const nickname = normalizeNickname(readInput("nick-input"));
-    if (!nickname) return;
-    S.nickInput = nickname;
-    await resolveNicknameSession(nickname, S.avatarPick);
+  "pick-retry"() {
+    void loadPickerMembers();
   },
-  async "change-nickname"() {
-    const n = window.prompt("닉네임 변경", S.nickname);
-    if (!n?.trim() || n.trim() === S.nickname) return;
-    await resolveNicknameSession(n.trim(), S.avatar || S.avatarPick);
+  "change-member"() {
+    S.picker.open = true;
+    void loadPickerMembers();
   },
 
   tab(el) {
@@ -615,8 +619,7 @@ function boot() {
       });
     }
   } else {
-    void recoverProfile();
-    S.ui.focus = "nick-input";
+    void loadPickerMembers();
   }
   doRender();
   startLoops();
