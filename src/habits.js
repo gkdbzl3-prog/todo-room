@@ -3,12 +3,26 @@
 //   { nickname, avatar, habits: [{ id, name }],
 //     months: { "YYYY-MM": { habits: [{ id, name }], done: { [id]: [일, ...] } } } }
 // 그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 그날 칸이 채워지고, 되돌리면 비워진다.
+// "[외국어] 일본어"처럼 적은 해빗은 그 루틴의 세부 항목(detail 조각) '일본어'를 따라간다.
 // 달이 바뀌면 지난달 칸은 그대로 남고(기록 탭), 해빗 목록은 새 달의 빈 칸으로 이어진다.
+import { parseRoutineNoteParts } from "./routineState.js";
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
+const squash = (s) => String(s ?? "").normalize("NFC").trim().replace(/\s+/g, " ");
+const TAG_RE = /^\[([^\]]*)\]\s*(.*)$/;
 
 // 이름 비교용: 앞뒤 공백·연속 공백·대소문자를 무시한다.
-export const habitKey = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+// "[외국어] 일본어"는 괄호 안팎 공백과 상관없이 같은 이름으로 본다. "[스트레칭]"만 있으면 "스트레칭"과 같다.
+export function habitKey(s) {
+  const text = squash(s);
+  const m = TAG_RE.exec(text);
+  if (m && squash(m[1])) {
+    const routine = squash(m[1]).toLowerCase();
+    const part = squash(m[2]).toLowerCase();
+    return part ? `[${routine}] ${part}` : routine;
+  }
+  return text.toLowerCase();
+}
 export const monthOf = (dayKey) => String(dayKey || "").slice(0, 7);
 export const dayOf = (dayKey) => Number(String(dayKey || "").slice(8, 10));
 
@@ -63,10 +77,16 @@ export function applyHabitCells(value, { ym, day, names, currentYm, fillOnly = f
 }
 
 // 그날 완료한 항목 이름(habitKey 기준). 루틴은 off를 빼고, 오늘의 TO-DO는 done인 것만.
+// 루틴의 세부 항목은 끝낸 조각마다 "[루틴] 조각" 이름으로 넣는다.
 export function habitDoneNames({ routineItems = [], dailyTodos = [], isRoutineDone }) {
   const names = new Set();
   asArray(routineItems).forEach((it) => {
-    if (it && !it.off && isRoutineDone(it)) names.add(habitKey(it.text));
+    if (!it || it.off) return;
+    if (isRoutineDone(it)) names.add(habitKey(it.text));
+    const state = it.noteState && typeof it.noteState === "object" ? it.noteState : {};
+    parseRoutineNoteParts(it).forEach((part) => {
+      if (state[part] === "done") names.add(habitKey(`[${it.text}] ${part}`));
+    });
   });
   asArray(dailyTodos).forEach((t) => {
     if (t && t.done) names.add(habitKey(t.text));
@@ -75,13 +95,37 @@ export function habitDoneNames({ routineItems = [], dailyTodos = [], isRoutineDo
   return names;
 }
 
-// 해빗 이름 입력 정리(앞뒤·연속 공백).
-export const cleanHabitName = (s) => String(s ?? "").trim().replace(/\s+/g, " ");
+// 해빗 이름 입력 정리(앞뒤·연속 공백). "[외국어]일본어" → "[외국어] 일본어", "[스트레칭]" → "스트레칭".
+export function cleanHabitName(s) {
+  const text = squash(s);
+  const m = TAG_RE.exec(text);
+  if (!m || !squash(m[1])) return text;
+  const part = squash(m[2]);
+  return part ? `[${squash(m[1])}] ${part}` : squash(m[1]);
+}
+
+// 입력 한 줄 → 해빗 이름들. "[외국어] 일본어, 영어"는 세부 항목처럼 쉼표로 나눠 둘로 만든다.
+export function splitHabitNames(raw) {
+  const text = squash(raw);
+  const m = TAG_RE.exec(text);
+  if (!m || !squash(m[1])) return text ? [text] : [];
+  const parts = m[2].split(",").map(squash).filter(Boolean);
+  if (!parts.length) return [cleanHabitName(text)];
+  const seen = new Set();
+  return parts
+    .map((part) => cleanHabitName(`[${m[1]}] ${part}`))
+    .filter((name) => !seen.has(habitKey(name)) && seen.add(habitKey(name)));
+}
 
 export function addHabit(habits, { id, name }) {
   const list = asArray(habits);
   if (!name || list.some((h) => habitKey(h.name) === habitKey(name))) return list;
   return [...list, { id: String(id), name }];
+}
+
+// 여러 개를 한 번에(같은 이름은 건너뛴다). entries: [{ id, name }]
+export function addHabits(habits, entries) {
+  return asArray(entries).reduce((list, entry) => addHabit(list, entry), asArray(habits));
 }
 
 export function renameHabit(habits, id, name) {

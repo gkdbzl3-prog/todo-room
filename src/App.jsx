@@ -86,7 +86,7 @@ import { mergeWeeklyForNewWeek, sameWeeklyTodos } from "./weeklyKeep";
 import { buildCertList } from "./todayCertList";
 import { projectMemberCarry } from "./memberCarry.js";
 import {
-  addHabit,
+  addHabits,
   applyHabitCells,
   cleanHabitName,
   dayOf,
@@ -98,6 +98,7 @@ import {
   pastHabitMonths,
   removeHabit,
   renameHabit,
+  splitHabitNames,
   stableJson,
 } from "./habits.js";
 /* ── 유틸 ── */
@@ -1858,12 +1859,14 @@ export default function App() {
     return updateHabits((v) => applyHabitCells({ ...v, habits: fn(v.habits) }, opts));
   };
 
+  // "[외국어] 일본어, 영어"처럼 쉼표로 적으면 세부 항목마다 해빗을 하나씩 만든다.
   const addHabitByName = (raw) => {
-    const name = cleanHabitName(raw);
-    if (!name) return;
-    const id = `h${Date.now()}`;
+    const names = splitHabitNames(raw);
+    if (!names.length) return;
+    const idBase = Date.now();
+    const entries = names.map((name, i) => ({ id: `h${idBase + i}`, name }));
     setHabitInput("");
-    void changeHabitList((habits) => addHabit(habits, { id, name }));
+    void changeHabitList((habits) => addHabits(habits, entries));
   };
 
   const saveHabitEdit = () => {
@@ -3922,16 +3925,16 @@ export default function App() {
 
 
         <button
-          className={`tab-btn ${tab === "challenge" ? "active" : ""}`}
-          onClick={() => setTab("challenge")}
-        >
-          챌린지
-        </button>
-        <button
           className={`tab-btn ${tab === "habit" ? "active" : ""}`}
           onClick={() => setTab("habit")}
         >
           해빗
+        </button>
+        <button
+          className={`tab-btn ${tab === "challenge" ? "active" : ""}`}
+          onClick={() => setTab("challenge")}
+        >
+          챌린지
         </button>
         <button
           className={`tab-btn ${tab === "quiz" ? "active" : ""}`}
@@ -5682,7 +5685,7 @@ function HabitPanel({
   const ym = monthOf(currentDayKey);
   const list = habits?.habits || [];
   const monthDone = habits?.months?.[ym]?.done || {};
-  const habitNames = new Set(list.map((h) => habitKey(h.name)));
+  const inputRef = useRef(null);
   const routineNames = [];
   routineItems.forEach((it) => {
     const text = String(it?.text ?? "").trim();
@@ -5694,24 +5697,37 @@ function HabitPanel({
         <h2>
           해빗 <span className="count-badge">{habitMonthLabel(ym, currentDayKey)}</span>
         </h2>
-        <p className="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요.</p>
+        <p className="reset-notice">
+          그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요. [외국어] 일본어처럼 적으면 그
+          루틴의 세부 항목을 따라가요.
+        </p>
         <div className="habit-input-row">
           <select
             className="routine-section-select habit-routine-select"
             value=""
             aria-label="루틴에서 고르기"
             onChange={(e) => {
-              if (e.target.value) onInput(e.target.value);
+              if (!e.target.value) return;
+              // 고른 루틴을 [루틴] 꼴로 넣어 두고, 바로 이어서 세부 항목을 적을 수 있게 한다.
+              const next = `[${e.target.value}] `;
+              onInput(next);
+              requestAnimationFrame(() => {
+                const el = inputRef.current;
+                if (!el) return;
+                el.focus();
+                el.setSelectionRange(next.length, next.length);
+              });
             }}
           >
             <option value="">루틴 ▾</option>
             {routineNames.map((n) => (
-              <option key={n} value={n} disabled={habitNames.has(habitKey(n))}>
+              <option key={n} value={n}>
                 {n}
               </option>
             ))}
           </select>
           <input
+            ref={inputRef}
             value={input}
             placeholder="해빗 이름 (루틴 항목)"
             onChange={(e) => onInput(e.target.value)}

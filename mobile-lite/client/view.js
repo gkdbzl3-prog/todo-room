@@ -305,7 +305,7 @@ function renderApp(model) {
   else body = renderHabitHistory() + renderHistoryPanel();
   return `<main class="room">
 <header class="room-header"><h1>TO-DO ROOM</h1><p>${esc(S.dayKey)}</p><div class="my-info"><span class="my-avatar-header">${esc(S.avatar)}</span><span class="my-nickname">${esc(S.nickname)}</span>${badge}</div></header>
-<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("challenge", "챌린지")}${tabBtn("habit", "해빗")}${tabBtn("history", "기록")}</div>
+<div class="tab-bar">${tabBtn("today", "오늘")}${tabBtn("habit", "해빗")}${tabBtn("challenge", "챌린지")}${tabBtn("history", "기록")}</div>
 ${body}
 </main>`;
 }
@@ -906,14 +906,13 @@ function renderHabitPanel() {
   const ym = monthOf(S.dayKey);
   const value = cur("habits");
   const monthDone = value.months?.[ym]?.done || {};
-  const habitNames = new Set(value.habits.map((h) => habitKey(h.name)));
   const routineNames = [];
   cur("routine").items.forEach((it) => {
     const text = String(it.text ?? "").trim();
     if (text && !routineNames.some((n) => habitKey(n) === habitKey(text))) routineNames.push(text);
   });
   const options = routineNames
-    .map((n) => `<option value="${esc(n)}"${habitNames.has(habitKey(n)) ? " disabled" : ""}>${esc(n)}</option>`)
+    .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`)
     .join("");
   let list;
   if (!own.habits.known) {
@@ -925,7 +924,7 @@ function renderHabitPanel() {
   }
   return `<div class="room-layout"><div class="todo-panel habit-panel">
 <h2>해빗 <span class="count-badge">${esc(monthLabel(ym))}</span></h2>
-<p class="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요.</p>
+<p class="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요. [외국어] 일본어처럼 적으면 그 루틴의 세부 항목을 따라가요.</p>
 <div class="habit-input-row"><select class="routine-section-select habit-routine-select" data-change="habit-pick" data-value="" aria-label="루틴에서 고르기"><option value="">루틴 ▾</option>${options}</select><input data-k="habit-input" data-enter="add-habit" placeholder="해빗 이름 (루틴 항목)"><button class="btn-add" data-action="add-habit">추가</button></div>
 ${list}
 </div></div>`;

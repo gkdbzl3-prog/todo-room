@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   addHabit,
+  addHabits,
   applyHabitCells,
   cleanHabitName,
   daysInMonth,
@@ -10,6 +11,7 @@ import {
   pastHabitMonths,
   removeHabit,
   renameHabit,
+  splitHabitNames,
   stableJson,
 } from "./habits.js";
 
@@ -112,6 +114,34 @@ const base = {
     ),
     ["2026-10"]
   );
+}
+
+// 루틴 세부 항목: "[외국어] 일본어"는 외국어 루틴의 '일본어' 조각을 따라간다.
+{
+  assert.equal(habitKey("[ 외국어 ]일본어"), habitKey("[외국어] 일본어"));
+  assert.equal(habitKey("[스트레칭]"), habitKey("스트레칭"));
+  assert.equal(cleanHabitName("[외국어]일본어"), "[외국어] 일본어");
+  assert.equal(cleanHabitName("[스트레칭] "), "스트레칭");
+  assert.deepEqual(splitHabitNames("[외국어] 일본어, 영어,중국어, 영어"), ["[외국어] 일본어", "[외국어] 영어", "[외국어] 중국어"]);
+  assert.deepEqual(splitHabitNames("[외국어]"), ["외국어"]);
+  assert.deepEqual(splitHabitNames("물, 비타민"), ["물, 비타민"]);
+  assert.deepEqual(splitHabitNames("   "), []);
+
+  const routineItems = [
+    { id: 1, text: "외국어", note: "일본어, 영어", noteState: { 일본어: "done", 영어: "doing" } },
+    { id: 2, text: "운동", note: "스쿼트", noteState: { 스쿼트: "done" }, off: true },
+  ];
+  const done = habitDoneNames({ routineItems, isRoutineDone: () => false });
+  assert.deepEqual([...done], ["[외국어] 일본어"]);
+
+  const habits = addHabits([], [
+    { id: "a", name: "[외국어] 일본어" },
+    { id: "b", name: "[외국어] 영어" },
+    { id: "c", name: "[외국어]일본어" },
+  ]);
+  assert.deepEqual(habits.map((h) => h.id), ["a", "b"]);
+  const v = applyHabitCells({ habits, months: {} }, { ym: "2026-12", day: 8, names: done, currentYm: "2026-12" });
+  assert.deepEqual(v.months["2026-12"].done, { a: [8] });
 }
 
 console.log("habits tests passed");

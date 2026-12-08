@@ -69,11 +69,12 @@ const actions = {
 
   /* ── 해빗(라이트 전용) ── */
   "add-habit"() {
-    const name = cleanHabitName(readInput("habit-input"));
-    if (!name) return;
+    // "[외국어] 일본어, 영어"처럼 쉼표로 적으면 세부 항목마다 해빗을 하나씩 만든다.
+    const names = splitHabitNames(readInput("habit-input"));
+    if (!names.length) return;
     clearInput("habit-input");
-    const id = `h${newId()}`;
-    void mutateHabitList((habits) => addHabit(habits, { id, name }));
+    const entries = names.map((name) => ({ id: `h${newId()}`, name }));
+    void mutateHabitList((habits) => addHabits(habits, entries));
   },
   "habit-edit"(el) {
     S.ui.habitEditing = el.dataset.id;
@@ -460,10 +461,12 @@ const actions = {
 
 const changeHandlers = {
   "habit-pick"(el) {
+    // 고른 루틴을 [루틴] 꼴로 넣어 두고, 바로 이어서 세부 항목을 적을 수 있게 한다.
     const input = inputEl("habit-input");
     if (input && el.value) {
-      input.value = el.value;
+      input.value = `[${el.value}] `;
       input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
     }
     el.value = "";
   },
