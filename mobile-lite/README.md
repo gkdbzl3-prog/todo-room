@@ -1,0 +1,52 @@
+# TO-DO ROOM 모바일 라이트 (Flask)
+
+원본 React 앱(`../src`)의 **모바일 화면과 동작을 그대로** 옮긴 가벼운 버전이다.
+Firebase SDK 없이 Flask 서버가 Firestore REST를 대신 불러 주고, 화면은 `index.html`
+한 파일(외부 라이브러리 없음)이 그린다. 같은 Firestore 문서를 읽고 쓰므로 원본 앱과
+섞어 써도 된다.
+
+## 파일
+
+| 파일 | 역할 |
+| --- | --- |
+| `app.py` | Firestore REST 통로. `/api/batch`(읽기), `/api/save`(내 문서 저장), `/api/presence`(오늘 접속 표시) |
+| `index.html` | **빌드 결과물.** 직접 고치지 말 것 |
+| `build.py` | `index.html` 생성기. 원본 `src/*.js` 로직 모듈, `App.jsx`의 순수 함수, `App.css`를 그대로 가져와 `client/*.js`와 묶는다 |
+| `client/core.js` | 상태·동기화(저장 대기열, 충돌 시 재적용, 이월/주간 리셋/내일 예약 이동 등 원본 흐름) |
+| `client/view.js` | 화면 그리기(원본과 같은 마크업·클래스) |
+| `client/events.js` | 버튼/입력 처리(원본 핸들러와 같은 동작) |
+| `bg.jpg` | 배경 이미지(`index.html` 옆에 있어야 한다) |
+
+## 실행
+
+```bash
+pip install -r requirements.txt
+python app.py            # http://localhost:5000  (PORT 환경 변수로 바꿀 수 있다)
+```
+
+`index.html`/`bg.jpg`를 정적 호스팅에 두고 `/api/*`만 Flask로 보내는 구성도 된다
+(화면은 `api/...` 상대 경로로 호출한다).
+
+환경 변수
+
+- `PORT` — 기본 5000
+- `TODO_ROOM_PROJECT_ID` — Firestore 프로젝트 id (기본 `todo-room-dfb69`)
+- `TODO_ROOM_FS_BASE` — Firestore REST documents 주소 전체를 바꿀 때(테스트용 가짜 서버 등)
+
+## 원본이 바뀌었을 때
+
+```bash
+python3 mobile-lite/build.py
+```
+
+원본 로직 모듈과 `App.jsx`의 순수 함수(날짜 키, 멤버 병합, 배지 등), `App.css`를 다시
+가져오므로 규칙 변경이 그대로 따라온다. 함수 이름이 바뀌거나 JSX가 섞이면 빌드가
+멈추고 이유를 알려 준다.
+
+## 원본과 다른 점
+
+- 화면은 모바일 한 줄 배치만 쓴다(데스크톱 넓은 화면 그리드 규칙은 뺐다).
+- 퀴즈 탭은 원본 앱 링크로 대신한다.
+- 실시간 구독 대신 12초마다 새로 읽는다. 저장은 문서의 updateTime을 확인한 뒤에만
+  쓰고, 그 사이 다른 기기가 바꿨으면 최신 문서 위에 내 조작을 다시 얹어 저장한다.
+- 멤버 카드의 지난 기록은 최근 40일만 읽는다. 관리자용 유령 계정 정리·자동 백업은 없다.

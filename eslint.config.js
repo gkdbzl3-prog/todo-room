@@ -5,7 +5,9 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'node_modules']),
+  // mobile-lite/client/*.js는 build.py가 한 스크립트로 이어 붙인 뒤에야 이름이 다 보인다.
+  // (이어 붙인 결과물은 이 규칙 그대로 통과한다.)
+  globalIgnores(['dist', 'node_modules', 'mobile-lite/client']),
 
   {
     files: ['**/*.{js,jsx}'],
