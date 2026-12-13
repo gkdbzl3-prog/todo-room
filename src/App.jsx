@@ -29,6 +29,7 @@ import {
   runTransaction,
 } from "./firebase";
 import "./App.css";
+import { createKnownItems, listFieldOf, mergeDuplicateList } from "./duplicateSync.js";
 import {
   choosePreferredRecord,
   getTodoCount,
@@ -1224,19 +1225,40 @@ export default function App() {
     saveStoredChallenges(challengesStorageKey, challenges);
   }, [challengesStorageKey, challenges]);
 
+  // 이 기기가 컬렉션별로 저장한 적 있는 항목 키(사본에서 "내가 지운 것"과 "남이 적은 것"을 가른다).
+  const duplicateKnownRef = useRef(null);
+  if (!duplicateKnownRef.current) duplicateKnownRef.current = createKnownItems();
+
   const syncDuplicateNicknameDocs = useCallback(
     async (collectionPath, nextNickname, payload) => {
       const normalizedNickname = normalizeNickname(nextNickname);
       if (!normalizedNickname) return;
+      const field = listFieldOf(payload);
+      const known = duplicateKnownRef.current;
+      if (field) known.remember(collectionPath, payload[field]);
 
       const sameNicknameSnap = await getDocs(
         query(collection(db, collectionPath), where("nickname", "==", normalizedNickname))
       );
 
+      // 사본마다 트랜잭션으로 읽고 쓴다. 이 기기가 본 적 없는 항목(다른 기기가 그 문서에 막
+      // 적은 것)은 지우지 않고 남긴다 — 예전엔 통째로 덮어써서 조용히 사라질 수 있었다.
       await Promise.all(
         sameNicknameSnap.docs
           .filter((docSnap) => docSnap.id !== uid && isValidUid(docSnap.id))
-          .map((docSnap) => writeSetDoc(doc(db, collectionPath, docSnap.id), payload))
+          .map((docSnap) => {
+            const ref = doc(db, collectionPath, docSnap.id);
+            if (!field) return writeSetDoc(ref, payload);
+            if (!canWriteRemote()) return Promise.resolve(false);
+            return runTransaction(db, async (tx) => {
+              const snap = await tx.get(ref);
+              if (!snap.exists()) return false; // 그 사이 지워졌으면 되살리지 않는다
+              const theirs = snap.data()?.[field];
+              const merged = mergeDuplicateList(payload[field], theirs, known.get(collectionPath));
+              tx.set(ref, { ...payload, [field]: merged });
+              return true;
+            });
+          })
       );
     },
     [uid]

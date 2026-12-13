@@ -325,5 +325,69 @@ class ImageProxyTest(unittest.TestCase):
             self.assertEqual(self.status("http://cover.example.com/a.jpg"), 502)
 
 
+class FirebaseAuthTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, "auth.json")
+        self.calls = []
+
+    def fake_post(self, responses):
+        def post(url, params=None, json=None, data=None, timeout=None):
+            self.calls.append((url.split("/")[-1], params, json, data))
+            status, body = responses.pop(0)
+            r = requests.Response()
+            r.status_code = status
+            r._content = __import__("json").dumps(body).encode()
+            r.url = url
+            return r
+        return post
+
+    def test_sign_up_then_reuse_then_refresh_from_file(self):
+        signup = (200, {"idToken": "id1", "refreshToken": "rt1", "localId": "u1", "expiresIn": "3600"})
+        refresh = (200, {"id_token": "id2", "refresh_token": "rt2", "user_id": "u1", "expires_in": "3600"})
+        with mock.patch.object(lite.requests, "post", self.fake_post([signup, refresh])):
+            a = lite.FirebaseAuth("KEY", self.path)
+            self.assertEqual(a.token(), "id1")
+            self.assertEqual(a.token(), "id1")  # 아직 유효하면 다시 부르지 않는다
+            self.assertEqual(oct(os.stat(self.path).st_mode & 0o777), "0o600")
+            b = lite.FirebaseAuth("KEY", self.path)  # 재시작: 파일의 refresh token으로 이어 간다
+            self.assertEqual(b.token(), "id2")
+        self.assertTrue(self.calls[0][0].startswith("accounts:signUp"))
+        self.assertEqual(self.calls[1][0], "token")
+        self.assertEqual(self.calls[1][3]["refresh_token"], "rt1")
+        self.assertEqual(self.calls[0][1], {"key": "KEY"})
+
+    def test_dead_refresh_token_signs_up_again(self):
+        with open(self.path, "w") as f:
+            f.write('{"refreshToken": "dead"}')
+        responses = [(400, {"error": {"message": "TOKEN_EXPIRED"}}),
+                     (200, {"idToken": "id9", "refreshToken": "rt9", "localId": "u9"})]
+        with mock.patch.object(lite.requests, "post", self.fake_post(responses)):
+            self.assertEqual(lite.FirebaseAuth("KEY", self.path).token(), "id9")
+
+    def test_requests_carry_token_and_retry_on_401(self):
+        seen = []
+
+        class FakeSession:
+            def request(self, method, url, headers=None, **kw):
+                seen.append(headers.get("Authorization"))
+                r = requests.Response()
+                r.status_code = 401 if len(seen) == 1 else 200
+                r.raw = __import__("io").BytesIO(b"{}")
+                return r
+
+        auth = mock.Mock()
+        auth.token.side_effect = lambda force=False: "fresh" if force else "stale"
+        with mock.patch.object(lite, "_auth", auth), mock.patch.object(lite, "_session", lambda: FakeSession()):
+            r = lite._request("GET", "https://example.invalid/x")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(seen, ["Bearer stale", "Bearer fresh"])
+
+    def test_no_api_key_sends_no_header(self):
+        with mock.patch.object(lite, "_auth", None):
+            self.assertEqual(lite._auth_headers(), {})
+
+
 if __name__ == "__main__":
     unittest.main()
