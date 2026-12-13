@@ -32,6 +32,14 @@ python app.py            # http://localhost:5000  (PORT 환경 변수로 바꿀 
 - `PORT` — 기본 5000
 - `TODO_ROOM_PROJECT_ID` — Firestore 프로젝트 id (기본 `todo-room-dfb69`)
 - `TODO_ROOM_FS_BASE` — Firestore REST documents 주소 전체를 바꿀 때(테스트용 가짜 서버 등)
+- `TODO_ROOM_IMG_HOSTS` — 표지 프록시(`/api/img`)가 받아 올 호스트를 쉼표로 제한할 때(하위 도메인 포함).
+  비워 두면 어느 호스트든 받되, 공인 IP·http/https 기본 포트·`image/*`(SVG 제외)·5MB·8초 안쪽만 허용한다.
+
+## 테스트
+
+```bash
+python -m unittest discover -s mobile-lite/tests   # Firestore는 메모리 가짜로 대신한다
+```
 
 ## 원본이 바뀌었을 때
 
@@ -49,6 +57,10 @@ python3 mobile-lite/build.py
 - 퀴즈 탭은 원본 앱 링크로 대신한다.
 - 실시간 구독 대신 12초마다 새로 읽는다. 저장은 문서의 updateTime을 확인한 뒤에만
   쓰고, 그 사이 다른 기기가 바꿨으면 최신 문서 위에 내 조작을 다시 얹어 저장한다.
+- 같은 닉네임의 다른 uid 문서와 주간 legacy 키 문서(사본)도 원본처럼 함께 맞추지만, 원본과 달리
+  덮어쓰기 전에 버전을 확인한다. 클라이언트가 아는 버전(`versions`)일 때만 조건부로 쓰고, 모르는
+  내용이 있으면 쓰지 않고 돌려준다(`dups.newer`). 클라이언트는 그 내용을 내 목록에 병합(새 항목은
+  붙이고, 지우기는 옮기지 않는다)한 뒤 다시 저장해 사본을 맞춘다.
 - 멤버 카드의 지난 기록은 최근 40일만 읽는다. 관리자용 유령 계정 정리·자동 백업은 없다.
 - 원본이 9/27에 뺀 **완수 알림**을 되살렸다(웹사이트도 같이). 오늘·주간·루틴(detail 포함)을 완료로
   넘기면 `daily/<날짜>/notifications`에 예전과 같은 문구로 남기고, MEMBERS 아래 ACTIVITY에
