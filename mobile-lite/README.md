@@ -32,6 +32,11 @@ python app.py            # http://localhost:5000  (PORT 환경 변수로 바꿀 
 - `PORT` — 기본 5000
 - `TODO_ROOM_PROJECT_ID` — Firestore 프로젝트 id (기본 `todo-room-dfb69`)
 - `TODO_ROOM_FS_BASE` — Firestore REST documents 주소 전체를 바꿀 때(테스트용 가짜 서버 등)
+- `TODO_ROOM_API_KEY` — Firebase 웹 API 키(원본 앱의 `VITE_FIREBASE_API_KEY`와 같은 값). 주면 서버가
+  Firebase 익명 로그인을 하고 모든 Firestore 요청에 ID 토큰을 붙인다(401이면 새 토큰으로 한 번 더).
+  Firestore 규칙을 "로그인한 요청만"으로 바꾸기 **전에** 꼭 넣어야 한다. `/api/health`의 `auth`로 확인.
+- `TODO_ROOM_AUTH_FILE` — 익명 로그인 refresh token을 남길 파일(기본 `mobile-lite/.firebase-auth.json`,
+  권한 600, git 제외). 재시작해도 같은 익명 계정으로 이어 간다.
 - `TODO_ROOM_IMG_HOSTS` — 표지 프록시(`/api/img`)가 받아 올 호스트를 쉼표로 제한할 때(하위 도메인 포함).
   비워 두면 어느 호스트든 받되, 공인 IP·http/https 기본 포트·`image/*`(SVG 제외)·5MB·8초 안쪽만 허용한다.
 

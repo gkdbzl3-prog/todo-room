@@ -29,3 +29,4 @@ dist-ssr
 
 __pycache__/
 *.pyc
+mobile-lite/.firebase-auth.json

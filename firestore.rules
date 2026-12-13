@@ -1,8 +1,24 @@
 rules_version = '2';
+
+// 1단계: 로그인한 요청만 받는다(원본 앱과 모바일 라이트 서버는 Firebase 익명 로그인을 한다).
+//
+// ⚠️ 배포 순서를 지켜야 한다. 순서가 틀리면 앱이 읽기·쓰기를 못 한다.
+//   1. Firebase 콘솔 → Authentication → 로그인 방법에서 "익명"을 켠다.
+//   2. 원본 앱 배포(main 푸시 → CI)와 모바일 라이트 서버 재시작(TODO_ROOM_API_KEY 설정).
+//   3. 열려 있던 옛 화면이 새로고침될 때까지 하루쯤 기다린다.
+//   4. 그다음에만: firebase deploy --only firestore:rules
+//
+// 익명 로그인은 공개 API 키만 있으면 누구나 할 수 있어서, 이것만으로 막을 수 있는 것은
+// "로그인 없이 REST로 바로 두드리는" 요청까지다. 문서 주인 검사(내 문서만 쓰기)는 기기마다
+// 다른 익명 계정을 같은 닉네임으로 묶는 단계(계정 연결)가 있어야 할 수 있다.
 service cloud.firestore {
   match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if signedIn();
     }
   }
 }

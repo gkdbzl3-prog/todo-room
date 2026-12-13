@@ -22,7 +22,14 @@
 환경 변수
 - TODO_ROOM_PROJECT_ID : Firestore 프로젝트 id (기본 todo-room-dfb69)
 - TODO_ROOM_FS_BASE    : Firestore REST documents 주소를 통째로 바꿀 때(테스트용)
+- TODO_ROOM_API_KEY    : Firebase 웹 API 키(원본 앱의 VITE_FIREBASE_API_KEY와 같은 값).
+                         주면 서버가 Firebase 익명 로그인을 하고 모든 Firestore 요청에
+                         그 ID 토큰을 붙인다. 없으면 예전처럼 로그인 없이 부른다.
+- TODO_ROOM_AUTH_FILE  : 익명 로그인 refresh token을 남길 파일(기본 mobile-lite/.firebase-auth.json).
+                         재시작마다 새 익명 계정이 생기지 않게 한다.
 """
+
+import json
 
 import hashlib
 import ipaddress
@@ -56,6 +63,11 @@ HISTORY_TTL = 600  # 지난 날짜 목록은 10분 동안 다시 읽지 않는�
 CHALLENGES_TTL = 15  # challenges_chunk가 청크마다 컬렉션 전체를 다시 읽지 않게
 MAX_PATHS = 160
 MAX_VERSIONS = 200
+
+API_KEY = os.environ.get("TODO_ROOM_API_KEY", "").strip()
+AUTH_FILE = os.environ.get("TODO_ROOM_AUTH_FILE") or os.path.join(BASE_DIR, ".firebase-auth.json")
+IDENTITY_SIGNUP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signUp"
+SECURE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
 
 app = Flask(__name__)
 # 읽기와 쓰기를 다른 풀에서 돌린다. 한 풀을 같이 쓰면 큰 batch 읽기가 풀을 채우는 동안
@@ -103,10 +115,109 @@ def _session():
     return s
 
 
+class FirebaseAuth:
+    """서버의 Firebase 익명 로그인. ID 토큰(1시간)을 들고 있다가 만료 전에 refresh token으로 바꾼다.
+
+    refresh token은 AUTH_FILE에 남겨, 재시작해도 같은 익명 계정으로 이어 간다.
+    """
+
+    REFRESH_MARGIN = 300  # 만료 5분 전에 미리 바꾼다
+
+    def __init__(self, api_key, path):
+        self.api_key = api_key
+        self.path = path
+        self.lock = threading.Lock()
+        self.id_token = None
+        self.refresh_token = None
+        self.expires_at = 0.0
+        self.local_id = ""
+
+    def _load(self):
+        if self.refresh_token is not None:
+            return
+        self.refresh_token = ""
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("refreshToken"), str):
+                self.refresh_token = data["refreshToken"]
+                self.local_id = data.get("localId") or ""
+        except (OSError, ValueError):
+            pass
+
+    def _save(self):
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"refreshToken": self.refresh_token, "localId": self.local_id}, f)
+        except OSError:
+            app.logger.warning("could not store firebase refresh token at %s", self.path)
+
+    def _post(self, url, **kwargs):
+        r = requests.post(url, params={"key": self.api_key}, timeout=HTTP_TIMEOUT, **kwargs)
+        r.raise_for_status()
+        return r.json()
+
+    def _refresh(self):
+        data = self._post(SECURE_TOKEN_URL, data={"grant_type": "refresh_token", "refresh_token": self.refresh_token})
+        self.id_token = data["id_token"]
+        self.refresh_token = data["refresh_token"]
+        self.local_id = data.get("user_id") or self.local_id
+        self.expires_at = time.time() + int(data.get("expires_in", 3600))
+
+    def _sign_up(self):
+        data = self._post(IDENTITY_SIGNUP_URL, json={"returnSecureToken": True})
+        self.id_token = data["idToken"]
+        self.refresh_token = data["refreshToken"]
+        self.local_id = data.get("localId") or ""
+        self.expires_at = time.time() + int(data.get("expiresIn", 3600))
+
+    def token(self, force=False):
+        with self.lock:
+            if not force and self.id_token and time.time() < self.expires_at - self.REFRESH_MARGIN:
+                return self.id_token
+            self._load()
+            if self.refresh_token:
+                try:
+                    self._refresh()
+                    self._save()
+                    return self.id_token
+                except requests.HTTPError as exc:
+                    # refresh token이 죽었다(계정 삭제 등) → 새로 로그인한다.
+                    app.logger.warning("firebase token refresh rejected (%s); signing in again", public_error(exc))
+            self._sign_up()
+            self._save()
+            return self.id_token
+
+
+_auth = FirebaseAuth(API_KEY, AUTH_FILE) if API_KEY else None
+
+
+def _auth_headers(force=False):
+    if _auth is None:
+        return {}
+    try:
+        return {"Authorization": f"Bearer {_auth.token(force=force)}"}
+    except (requests.RequestException, KeyError, ValueError) as exc:
+        # 로그인에 실패해도 요청은 보낸다. 규칙이 아직 열려 있으면 그대로 된다.
+        app.logger.warning("firebase sign-in failed: %s", public_error(exc) if isinstance(exc, requests.RequestException) else "bad_response")
+        return {}
+
+
 def _request(method, url, **kwargs):
-    """Firestore 요청. 연결/읽기 timeout에 더해 응답 전체를 REQUEST_DEADLINE 안에 받는다."""
+    """Firestore 요청. 연결/읽기 timeout에 더해 응답 전체를 REQUEST_DEADLINE 안에 받는다.
+
+    로그인(TODO_ROOM_API_KEY)이 켜져 있으면 ID 토큰을 붙이고, 401이면 토큰을 새로 받아 한 번 더 보낸다.
+    """
+    r = _request_once(method, url, _auth_headers(), **kwargs)
+    if r.status_code == 401 and _auth is not None:
+        r = _request_once(method, url, _auth_headers(force=True), **kwargs)
+    return r
+
+
+def _request_once(method, url, headers, **kwargs):
     deadline = time.monotonic() + REQUEST_DEADLINE
-    r = _session().request(method, url, timeout=HTTP_TIMEOUT, stream=True, **kwargs)
+    r = _session().request(method, url, timeout=HTTP_TIMEOUT, stream=True, headers=headers, **kwargs)
     chunks, size = [], 0
     try:
         for chunk in r.iter_content(64 * 1024):
@@ -837,7 +948,7 @@ def proxy_img():
 
 @app.get("/api/health")
 def health():
-    return jsonify(ok=True, project=PROJECT_ID)
+    return jsonify(ok=True, project=PROJECT_ID, auth=_auth is not None)
 
 
 @app.get("/")
