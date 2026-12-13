@@ -4827,7 +4827,11 @@ async function api(path, body) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* 본문 없음 */ }
-  if (!res.ok || !data) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  if (!res.ok || !data) {
+    const error = new Error((data && data.error) || `HTTP ${res.status}`);
+    error.status = res.status;
+    throw error;
+  }
   return data;
 }
 
@@ -4868,7 +4872,14 @@ function extract(kind, doc) {
 }
 
 function freshOwn(kind) {
-  return { kind, base: DEFAULTS[kind](), ut: null, uk: "", known: false, queue: [], saving: false, timer: 0, fails: 0, conflicts: 0 };
+  return {
+    kind, base: DEFAULTS[kind](), ut: null, uk: "", known: false, queue: [], saving: false, timer: 0,
+    fails: 0, conflicts: 0, rejects: 0,
+    // 사본 문서(같은 닉네임의 다른 uid 문서, 주간 legacy 키 문서) 중 내용을 이미 반영한 버전.
+    // 서버는 이 버전과 지금 문서가 같을 때만 사본을 덮어쓴다. { 경로: updateTime }
+    acks: {},
+    copyRounds: 0,
+  };
 }
 
 const own = {};
@@ -4936,6 +4947,119 @@ function canSave(kind) {
   return true;
 }
 
+/* ───────── 사본 문서(같은 닉네임의 다른 uid 문서 · 주간 legacy 키) ─────────
+   원본처럼 저장할 때 사본도 같은 내용으로 맞추되, 서버는 내가 아는 버전일 때만 덮어쓴다.
+   모르는 내용이 있으면(다른 기기가 그 문서에 적었다) 쓰지 않고 돌려주고, 여기서 내 목록에
+   병합한 뒤 다시 저장한다. 그래서 다른 기기가 적은 항목이 조용히 사라지지 않는다. */
+const COPY_KINDS = new Set(["daily", "weekly", "events"]);
+const MAX_COPY_ROUNDS = 4;
+
+function copyCollections(kind) {
+  if (kind === "daily") return [`daily/${S.dayKey}/users`];
+  if (kind === "weekly") return S.legacyKey === S.weekKey
+    ? [`weekly/${S.weekKey}/users`]
+    : [`weekly/${S.weekKey}/users`, `weekly/${S.legacyKey}/users`];
+  if (kind === "events") return ["events"];
+  return [];
+}
+
+function remoteListFor(col) {
+  const R = S.remote;
+  if (!R) return [];
+  if (col === `daily/${S.dayKey}/users`) return arr(R.daily);
+  if (col === "events") return arr(R.events);
+  const m = /^weekly\/(.+)\/users$/.exec(col);
+  return m ? arr(R.weeklyByKey[m[1]]) : [];
+}
+
+const isLegacyCol = (col) => S.legacyKey !== S.weekKey && col === `weekly/${S.legacyKey}/users`;
+
+// 서버에 알려 줄 사본 버전: 내용을 반영한 버전(acks) + 마지막으로 읽은 목록에서 내용이
+// 내 확인된 문서와 똑같은 사본(덮어써도 잃을 것이 없다).
+function copyVersions(kind) {
+  const o = own[kind];
+  if (!COPY_KINDS.has(kind)) return {};
+  const versions = {};
+  copyCollections(kind).forEach((col) => {
+    const legacy = isLegacyCol(col);
+    remoteListFor(col).forEach((d) => {
+      const isCopy = legacy && d.id === S.uid
+        ? true
+        : d.id !== S.uid && isValidUid(d.id) && d.nickname === S.nickname;
+      if (!isCopy || !d._ut) return;
+      const path = `${col}/${d.id}`;
+      if (jsonEq(extract(kind, d), o.base)) versions[path] = d._ut;
+    });
+  });
+  Object.entries(o.acks).forEach(([path, ut]) => {
+    if (!versions[path]) versions[path] = ut;
+  });
+  return versions;
+}
+
+// 3방향 병합(조상 = 이번 저장 전 확인된 내 목록). 지우기는 옮기지 않는다 — 오래된 사본이
+// 내 항목을 지우는 일이 없도록, 잃는 쪽보다 남는 쪽을 택한다.
+//  - 사본에만 있고 조상에도 없던 항목 → 다른 기기가 새로 적은 것: 붙인다.
+//  - 사본에만 있고 조상에는 있던 항목 → 내가 지운 것: 그대로 둔다.
+//  - 둘 다 있는데 내 쪽은 조상 그대로, 사본은 바뀜 → 사본 쪽을 쓴다.
+const itemKey = (item) => (item && item.id != null ? `id:${String(item.id)}` : `j:${JSON.stringify(item)}`);
+
+function mergeCopyList(mine, ancestor, theirs) {
+  const anc = new Map(arr(ancestor).map((x) => [itemKey(x), x]));
+  const their = new Map(arr(theirs).map((x) => [itemKey(x), x]));
+  const mineKeys = new Set();
+  const out = arr(mine).map((item) => {
+    const k = itemKey(item);
+    mineKeys.add(k);
+    const t = their.get(k);
+    const a = anc.get(k);
+    if (t && a && jsonEq(item, a) && !jsonEq(t, a)) return t;
+    return item;
+  });
+  their.forEach((t, k) => {
+    if (!mineKeys.has(k) && !anc.has(k)) out.push(t);
+  });
+  return out;
+}
+
+// /api/save가 돌려준 사본 결과를 받아들인다.
+function adoptCopyResult(kind, o, dups, ancestor, ancestorUk) {
+  if (!dups || !COPY_KINDS.has(kind)) return;
+  Object.entries(dups.written || {}).forEach(([path, ut]) => {
+    if (ut) o.acks[path] = ut;
+  });
+  const newer = Object.entries(dups.newer || {});
+  if (!newer.length) {
+    o.copyRounds = 0;
+    return;
+  }
+  o.copyRounds += 1;
+  const legacyOwn = S.legacyKey !== S.weekKey ? `weekly/${S.legacyKey}/users/${S.uid}` : "";
+  const theirsList = [];
+  newer.forEach(([path, doc]) => {
+    if (!doc) return;
+    if (doc._ut) o.acks[path] = doc._ut;
+    // legacy 키의 내 문서가 내 문서보다 오래됐으면 지난 내용(예: 주간 리셋 전)이다 → 병합하지 않고 덮어쓴다.
+    if (path === legacyOwn && (!doc._uk || doc._uk <= ancestorUk)) {
+      theirsList.push(null);
+      return;
+    }
+    theirsList.push(extract(kind, doc));
+  });
+  const merge = (value) => theirsList.reduce((v, theirs) => (theirs ? mergeCopyList(v, ancestor, theirs) : v), value);
+  const now = cur(kind);
+  const merged = merge(now);
+  const copiesDiffer = theirsList.some((theirs) => theirs === null || !jsonEq(theirs, merged));
+  if (jsonEq(merged, now) && !copiesDiffer) return;
+  if (o.copyRounds > MAX_COPY_ROUNDS) {
+    // 다른 기기가 계속 쓰는 중이다. 병합만 하고 사본 맞추기는 다음 저장에 맡긴다.
+    if (!jsonEq(merged, now)) void mutate(kind, merge, { tag: "copyMerge" });
+    return;
+  }
+  // 병합 결과가 내 목록과 같아도 사본이 다르면 한 번 더 저장해 사본을 맞춘다(force).
+  void mutate(kind, merge, { tag: "copyMerge", force: true });
+}
+
 async function saveKind(kind) {
   const o = own[kind];
   if (o.saving || !o.queue.length) return;
@@ -4953,6 +5077,9 @@ async function saveKind(kind) {
   }
   o.saving = true;
   let retryDelay = 0;
+  const ancestor = o.base;
+  const ancestorUk = o.uk;
+  const primaryOnly = batch.every((op) => op.tag === "carry");
   try {
     const res = await api("api/save", {
       kind,
@@ -4964,9 +5091,10 @@ async function saveKind(kind) {
       legacyWeek: S.legacyKey,
       // 자동 이월/주간 리셋만 담긴 저장은 원본처럼 내 현재 문서만 쓴다
       // (같은 닉네임 중복 문서·주간 legacy 키는 다음 일반 저장 때 맞춰진다).
-      primaryOnly: batch.every((op) => op.tag === "carry"),
+      primaryOnly,
       value,
       expect: o.ut ? { updateTime: o.ut } : { exists: false },
+      versions: primaryOnly ? {} : copyVersions(kind),
     });
     if (own[kind] !== o) return; // 사용자/날짜가 바뀌어 대기열이 새로 시작됨
     if (res.ok) {
@@ -4974,8 +5102,10 @@ async function saveKind(kind) {
       o.queue.splice(0, batch.length);
       batch.forEach((op) => op.resolve(true));
       o.fails = 0;
+      o.rejects = 0;
       o.conflicts = 0;
       if (kind === "weekly" || kind === "daily") bumpOwnRecord(kind, res.doc);
+      adoptCopyResult(kind, o, res.dups, ancestor, ancestorUk);
     } else {
       // 다른 기기가 먼저 바꿨다 → 최신 문서 위에 내 조작을 다시 얹어 저장
       adoptDoc(kind, res.doc, { force: true });
@@ -4984,8 +5114,24 @@ async function saveKind(kind) {
     }
   } catch (error) {
     if (own[kind] !== o) return;
-    o.fails += 1;
-    retryDelay = Math.min(30000, 1000 * 2 ** Math.min(o.fails, 5));
+    const status = Number(error && error.status) || 0;
+    // 400 같은 요청 오류는 몇 번을 다시 보내도 같다. 무한 재시도 대신 세 번째에 이 묶음을 버린다
+    // (408 시간 초과·429 과부하는 일시적이라 계속 재시도한다).
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      o.rejects += 1;
+      if (o.rejects >= 3) {
+        console.error("save rejected; dropping changes", kind, status, error);
+        o.queue.splice(0, batch.length);
+        batch.forEach((op) => op.resolve(false));
+        o.rejects = 0;
+        o.fails = 0;
+      } else {
+        retryDelay = 2000 * o.rejects;
+      }
+    } else {
+      o.fails += 1;
+      retryDelay = Math.min(30000, 1000 * 2 ** Math.min(o.fails, 5));
+    }
     console.warn("save failed", kind, error);
   } finally {
     o.saving = false;
@@ -5789,8 +5935,16 @@ function checkDayChange() {
   const nextDay = todayKey();
   const nextWeek = weekKey();
   const nextLegacy = legacyWeekKey();
-  if (nextDay === S.dayKey && nextWeek === S.weekKey && nextLegacy === S.legacyKey) return;
-  const weekChanged = nextWeek !== S.weekKey || nextLegacy !== S.legacyKey;
+  if (nextDay === S.dayKey && nextWeek === S.weekKey) {
+    // legacy 키는 UTC 날짜라 한국 시간으로는 날마다 오전 9시(와 자정)에 바뀐다. 날짜·주가 그대로면
+    // 주가 바뀐 게 아니다 — 대기 중인 수정을 지우지 않고 어느 legacy 문서를 같이 읽고 쓸지만 바꾼다.
+    if (nextLegacy !== S.legacyKey) {
+      S.legacyKey = nextLegacy;
+      void sync();
+    }
+    return;
+  }
+  const weekChanged = nextWeek !== S.weekKey;
   S.dayKey = nextDay;
   S.weekKey = nextWeek;
   S.legacyKey = nextLegacy;
