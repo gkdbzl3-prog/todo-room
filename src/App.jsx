@@ -30,6 +30,7 @@ import {
 } from "./firebase";
 import "./App.css";
 import { createKnownItems, listFieldOf, mergeDuplicateList } from "./duplicateSync.js";
+import { listFieldOfPayload, mergeOwnPayload } from "./listMerge.js";
 import {
   choosePreferredRecord,
   getTodoCount,
@@ -1229,6 +1230,47 @@ export default function App() {
   const duplicateKnownRef = useRef(null);
   if (!duplicateKnownRef.current) duplicateKnownRef.current = createKnownItems();
 
+  // 이 기기가 마지막으로 본 서버 목록(문서별). 3-way 병합의 기준이 된다.
+  // 구독이 끊긴 동안 화면 값이 낡아도, 이 기준이 있어야 "내가 바꾼 것"과
+  // "남이 바꾼 것"을 가를 수 있다. 없으면(새로고침 직후) 아무것도 지우지 않는다.
+  const remoteBaseRef = useRef(null);
+  if (!remoteBaseRef.current) remoteBaseRef.current = new Map();
+  const baseKeyOf = (collectionPath, docId) => `${collectionPath}/${docId}`;
+  const rememberRemoteBase = useCallback((collectionPath, docId, list) => {
+    if (!docId) return;
+    remoteBaseRef.current.set(
+      baseKeyOf(collectionPath, docId),
+      Array.isArray(list) ? list : []
+    );
+  }, []);
+
+  // 내 문서도 사본처럼 트랜잭션으로 읽고 쓴다. 예전엔 조건 없는 setDoc이라, 웹 탭이 자는
+  // 사이 폰(피클)에서 적은 항목이 통째로 덮여 사라졌다.
+  const writeOwnListDoc = useCallback(
+    (collectionPath, docId, payload) => {
+      if (!canWriteRemote()) return Promise.resolve(false);
+      const ref = doc(db, collectionPath, docId);
+      const field = listFieldOfPayload(payload);
+      if (!field) return setDoc(ref, payload);
+
+      const baseKey = baseKeyOf(collectionPath, docId);
+      const base = remoteBaseRef.current.get(baseKey) ?? null;
+      duplicateKnownRef.current.remember(collectionPath, payload[field]);
+
+      return runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const next = snap.exists() ? mergeOwnPayload(payload, snap.data(), base) : payload;
+        tx.set(ref, next);
+        return next[field];
+      }).then((writtenList) => {
+        // 방금 쓴 내용이 곧 서버 상태다 — 구독이 끊겨 있어도 다음 저장의 기준이 된다.
+        remoteBaseRef.current.set(baseKey, Array.isArray(writtenList) ? writtenList : []);
+        return true;
+      });
+    },
+    []
+  );
+
   const syncDuplicateNicknameDocs = useCallback(
     async (collectionPath, nextNickname, payload) => {
       const normalizedNickname = normalizeNickname(nextNickname);
@@ -1394,7 +1436,7 @@ export default function App() {
         updatedAt: serverTimestamp(),
       };
 
-      void writeSetDoc(doc(db, dailyCol(date), uid), payload).catch((error) => {
+      void writeOwnListDoc(dailyCol(date), uid, payload).catch((error) => {
         console.error("Failed to sync daily todos", error);
       });
       void syncDuplicateNicknameDocs(dailyCol(date), nickname, payload).catch((error) => {
@@ -1405,7 +1447,15 @@ export default function App() {
         console.error("Failed to sync history date", error);
       });
     },
-    [uid, nickname, avatar, nicknameConfirmed, currentDayKey, syncDuplicateNicknameDocs]
+    [
+      uid,
+      nickname,
+      avatar,
+      nicknameConfirmed,
+      currentDayKey,
+      syncDuplicateNicknameDocs,
+      writeOwnListDoc,
+    ]
   );
 
   const syncMyWeekly = useCallback(
@@ -1420,7 +1470,7 @@ export default function App() {
       };
 
       weeklyKeys.forEach((wk) => {
-        void writeSetDoc(doc(db, weeklyCol(wk), uid), payload).catch((error) => {
+        void writeOwnListDoc(weeklyCol(wk), uid, payload).catch((error) => {
           console.error("Failed to sync weekly todos", error);
         });
         void syncDuplicateNicknameDocs(weeklyCol(wk), nickname, payload).catch((error) => {
@@ -1436,6 +1486,7 @@ export default function App() {
       currentWeekKey,
       legacyWeekKeyValue,
       syncDuplicateNicknameDocs,
+      writeOwnListDoc,
     ]
   );
 
@@ -1609,9 +1660,9 @@ export default function App() {
         doneDate: next.doneDate || currentDayKey,
         updatedAt: serverTimestamp(),
       };
-      return writeSetDoc(doc(db, routineCol(), routineDocId), payload);
+      return writeOwnListDoc(routineCol(), routineDocId, payload);
     },
-    [routineDocId, nickname, avatar, nicknameConfirmed, currentDayKey]
+    [routineDocId, nickname, avatar, nicknameConfirmed, currentDayKey, writeOwnListDoc]
   );
 
   const syncMyRoutine = useCallback(
@@ -1731,6 +1782,8 @@ export default function App() {
       }
       const data = snap.data() || {};
       const items = Array.isArray(data.items) ? data.items : [];
+      // 롤오버로 손보기 전, 서버에 있는 그대로를 병합 기준으로 둔다.
+      rememberRemoteBase(routineCol(), routineDocId, items);
       if ((data.doneDate || "") !== currentDayKey) captureHabitDay(items, data.doneDate || "");
       const { items: rolled, changed } = rolloverRoutineDone(items, data.doneDate || "", currentDayKey);
       const next = { items: rolled, doneDate: currentDayKey };
@@ -2696,6 +2749,9 @@ export default function App() {
           all.push({ id: d.id, ...d.data() });
         });
         dailyDocsBySource.set("today", all);
+        // 내 문서의 지금 서버 목록 = 다음 저장의 병합 기준.
+        const selfDoc = all.find((record) => record.id === uid);
+        if (selfDoc) rememberRemoteBase(dailyCol(date), uid, selfDoc.todos);
         dailyLoaded = true;
         applyDailyMembers();
         if (!cancelled) setDailyReadyKey(currentMembersReadyKey);
@@ -2762,6 +2818,8 @@ export default function App() {
             all.push({ id: d.id, ...d.data() });
           });
           weeklyDocsByKey.set(weeklyKey, all);
+          const selfWeekly = all.find((record) => record.id === uid);
+          if (selfWeekly) rememberRemoteBase(weeklyCol(weeklyKey), uid, selfWeekly.todos);
           weeklyLoadedKeys.add(weeklyKey);
           applyWeeklyMembers();
           finalizeMembersReady();
