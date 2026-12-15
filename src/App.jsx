@@ -872,9 +872,10 @@ function getBadge(doneCount, totalCount) {
   }
   // 비율 뱃지가 카운트 뱃지보다 우선 — 위 조건이 맞으면 아래까지 안 내려감
   // 다 끝낸 날은 "거의"가 아니다. 나눗셈 오차를 타지 않게 개수로 바로 비교한다.
-  if (doneCount >= totalCount) return { emoji: "🏆", label: "오늘 완주" };
+  if (doneCount >= totalCount) return { emoji: "✨", label: "완벽한 하루" };
   const pct = doneCount / totalCount;
-  if (pct >= 0.9) return { emoji: "✨", label: "거의 다 왔음" };
+  // ✨는 완주 차지가 됐으니 0.9는 다른 얼굴로 — 같은 이모지면 둘을 못 가린다.
+  if (pct >= 0.9) return { emoji: "🌟", label: "거의 다 왔음" };
   if (pct >= 0.5) return { emoji: "🏅", label: "꾸준한 루티너" };
   if (doneCount >= 3) return { emoji: "🔥", label: "집중 루티너" };
   if (doneCount >= 1) return { emoji: "🌱", label: "시동 걸림" };
