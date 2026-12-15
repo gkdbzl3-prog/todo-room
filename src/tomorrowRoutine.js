@@ -36,9 +36,10 @@ export function applyTomorrowRoutineParts(routineItems, boundTodos) {
   const pendingByRoutine = new Map();
   bound.forEach((todo) => {
     const target = safeItems.find((it) => sameId(it?.id, todo.routineId));
-    // 루틴이 지워졌거나 쉬는 중이면 detail에 넣어도 오늘 목록에 안 뜬다.
-    // 예약이 소리 없이 사라지느니 일반 투두로 내보낸다.
-    if (!target || target.off) {
+    // 루틴이 지워졌으면 붙일 데가 없다. 예약이 소리 없이 사라지느니 일반 투두로 내보낸다.
+    // 쉬는 중(off)인 루틴은 내보내지 않고 아래에서 쉼을 푼다 — 예약을 걸어 뒀다는 건
+    // 그날 그 루틴을 하겠다는 뜻이고, "오늘만 쉼"이 다음 날까지 붙잡고 있으면 안 된다.
+    if (!target) {
       leftovers.push(todo);
       return;
     }
@@ -56,9 +57,12 @@ export function applyTomorrowRoutineParts(routineItems, boundTodos) {
     if (!pending) return it;
 
     const appended = appendRoutineNoteParts(it, pending.map((todo) => todo.text));
-    if (!appended.added) return it;
+    // 붙일 조각이 없어도(이미 있는 조각을 또 예약한 경우) 쉼은 푼다. 안 그러면
+    // 그 루틴이 오늘 목록에 안 떠서 예약이 아무 흔적 없이 사라진다.
+    const wake = it?.off ? { off: false } : null;
+    if (!appended.added && !wake) return it;
     changed = true;
-    return appended.item;
+    return wake ? { ...appended.item, ...wake } : appended.item;
   });
 
   return { items: changed ? items : safeItems, leftovers, changed };

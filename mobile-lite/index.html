@@ -3435,7 +3435,8 @@ function rolloverRoutineDone(items, doneDate, todayKey) {
   // detail(note) 조각은 투두와 같은 규칙으로 이월한다 — 못 끝낸 것만 다음 날로
   // 넘기고 done인 조각은 버린다(resetTodosForNewDay와 같은 취급). 넘어온 조각은
   // 다시 "진행 전"이어야 하므로 noteState는 비운다.
-  // off는 "잠시 쉬는 루틴" 설정이라 날짜가 바뀌어도 유지된다.
+  // off는 "잠시 쉬는 루틴" 설정이라 날짜가 바뀌어도 유지된다. 예외는 하나다 —
+  // 그 루틴에 미리 세운 예약이 들어오는 날에는 applyTomorrowRoutineParts가 쉼을 푼다.
   const next = safeItems.map((it) => {
     const state = it.noteState && typeof it.noteState === "object" ? it.noteState : {};
     const carried = parseRoutineNoteParts(it).filter((part) => state[part] !== "done");
@@ -3472,8 +3473,10 @@ function getRoutineForStorageLoad({
 /* ── "[집안일] 설거지" 입력 → 루틴 detail 예약 ──
    오늘의 TO-DO와 미리 세우는 TO-DO가 같은 문법을 쓴다. 이름이 어느 루틴과도
    안 맞으면 손대지 않는다 — 적은 그대로 평범한 투두가 된다.
-   쉬는 중(off)인 루틴은 detail을 넣어도 오늘 목록에 안 뜨므로 대상에서 뺀다. */
-function parseRoutineTagInput(raw, routineItems) {
+   쉬는 중(off)인 루틴은 detail을 넣어도 오늘 목록에 안 뜨므로 대상에서 뺀다.
+   단 미리 세우는 TO-DO(allowOff)는 예외다 — 지금 쉬고 있어도 내일 할 일로는 걸어
+   둘 수 있어야 한다. 날짜가 바뀌어 예약이 들어갈 때 그 루틴의 쉼이 풀린다. */
+function parseRoutineTagInput(raw, routineItems, { allowOff = false } = {}) {
   const input = (raw || "").trim();
   const match = /^\[([^\]]+)\]\s*(.*)$/.exec(input);
   if (!match) return { text: input };
@@ -3483,7 +3486,7 @@ function parseRoutineTagInput(raw, routineItems) {
   if (!wanted || !rest) return { text: input };
 
   const routine = (Array.isArray(routineItems) ? routineItems : []).find(
-    (it) => !it?.off && normalizeLabel(it?.text) === wanted
+    (it) => (allowOff || !it?.off) && normalizeLabel(it?.text) === wanted
   );
   if (!routine) return { text: input };
 
@@ -3556,9 +3559,10 @@ function applyTomorrowRoutineParts(routineItems, boundTodos) {
   const pendingByRoutine = new Map();
   bound.forEach((todo) => {
     const target = safeItems.find((it) => sameId(it?.id, todo.routineId));
-    // 루틴이 지워졌거나 쉬는 중이면 detail에 넣어도 오늘 목록에 안 뜬다.
-    // 예약이 소리 없이 사라지느니 일반 투두로 내보낸다.
-    if (!target || target.off) {
+    // 루틴이 지워졌으면 붙일 데가 없다. 예약이 소리 없이 사라지느니 일반 투두로 내보낸다.
+    // 쉬는 중(off)인 루틴은 내보내지 않고 아래에서 쉼을 푼다 — 예약을 걸어 뒀다는 건
+    // 그날 그 루틴을 하겠다는 뜻이고, "오늘만 쉼"이 다음 날까지 붙잡고 있으면 안 된다.
+    if (!target) {
       leftovers.push(todo);
       return;
     }
@@ -3576,9 +3580,12 @@ function applyTomorrowRoutineParts(routineItems, boundTodos) {
     if (!pending) return it;
 
     const appended = appendRoutineNoteParts(it, pending.map((todo) => todo.text));
-    if (!appended.added) return it;
+    // 붙일 조각이 없어도(이미 있는 조각을 또 예약한 경우) 쉼은 푼다. 안 그러면
+    // 그 루틴이 오늘 목록에 안 떠서 예약이 아무 흔적 없이 사라진다.
+    const wake = it?.off ? { off: false } : null;
+    if (!appended.added && !wake) return it;
     changed = true;
-    return appended.item;
+    return wake ? { ...appended.item, ...wake } : appended.item;
   });
 
   return { items: changed ? items : safeItems, leftovers, changed };
@@ -7240,7 +7247,10 @@ const actions = {
     render();
   },
   "add-tomorrow"() {
-    const parsed = parseRoutineTagInput(readInput("tomorrow-input"), cur("routine").items);
+    // 쉬는 중인 루틴에도 걸 수 있다(allowOff) — 날짜가 바뀌어 예약이 들어갈 때 쉼이 풀린다.
+    const parsed = parseRoutineTagInput(readInput("tomorrow-input"), cur("routine").items, {
+      allowOff: true,
+    });
     if (!parsed.text) return;
     clearInput("tomorrow-input");
     const item = { ...parsed, id: newId(), done: false, started: false, createdAt: Date.now() };

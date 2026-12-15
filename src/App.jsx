@@ -2972,7 +2972,8 @@ export default function App() {
   const addTomorrow = () => {
     // "[집안일] 빨래"처럼 적으면 그 루틴에 예약된다. 이름이 안 맞으면 평범한 투두다.
     // routineName은 표시용 스냅샷 — 나중에 루틴이 사라져도 뭘 가리켰는지는 남는다.
-    const parsed = parseRoutineTagInput(tomorrowText, myRoutine.items);
+    // 쉬는 중인 루틴에도 걸 수 있다(allowOff) — 날짜가 바뀌어 예약이 들어갈 때 쉼이 풀린다.
+    const parsed = parseRoutineTagInput(tomorrowText, myRoutine.items, { allowOff: true });
     if (!parsed.text) return;
     const item = {
       ...parsed,

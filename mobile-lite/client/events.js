@@ -190,7 +190,10 @@ const actions = {
     render();
   },
   "add-tomorrow"() {
-    const parsed = parseRoutineTagInput(readInput("tomorrow-input"), cur("routine").items);
+    // 쉬는 중인 루틴에도 걸 수 있다(allowOff) — 날짜가 바뀌어 예약이 들어갈 때 쉼이 풀린다.
+    const parsed = parseRoutineTagInput(readInput("tomorrow-input"), cur("routine").items, {
+      allowOff: true,
+    });
     if (!parsed.text) return;
     clearInput("tomorrow-input");
     const item = { ...parsed, id: newId(), done: false, started: false, createdAt: Date.now() };

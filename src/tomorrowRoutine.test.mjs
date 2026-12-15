@@ -128,14 +128,37 @@ const gone = applyTomorrowRoutineParts(
 assert.equal(gone.changed, false);
 assert.deepEqual(gone.leftovers.map((t) => t.id), [2]);
 
-// 쉬는 중(off)인 루틴 — 붙이면 오늘 투두로 안 올라와 조용히 사라진다.
+// 쉬는 중(off)인 루틴에 예약이 들어오는 날 — 쉼을 풀고 detail로 넣는다.
+// ("오늘만 쉼"으로 꺼 둔 루틴이 다음 날까지 꺼진 채 예약을 흘리면 안 된다.)
 const resting = applyTomorrowRoutineParts(
   [{ id: 10, text: "집안일", note: "", noteState: {}, off: true }],
   [{ id: 2, text: "설거지", routineId: 10, routineName: "집안일" }],
 );
-assert.equal(resting.changed, false);
-assert.equal(resting.items[0].note, "");
-assert.deepEqual(resting.leftovers.map((t) => t.id), [2]);
+assert.equal(resting.changed, true);
+assert.equal(resting.items[0].off, false, "쉼이 풀려야 오늘 목록에 뜬다");
+assert.equal(resting.items[0].note, "설거지");
+assert.deepEqual(resting.leftovers, [], "예약이 일반 투두로 새지 않는다");
+
+// 이미 있는 조각을 또 예약했어도 쉼은 푼다 — 안 그러면 예약이 흔적 없이 사라진다.
+const dupe = applyTomorrowRoutineParts(
+  [{ id: 10, text: "집안일", note: "설거지", noteState: {}, off: true }],
+  [{ id: 2, text: "설거지", routineId: 10, routineName: "집안일" }],
+);
+assert.equal(dupe.changed, true);
+assert.equal(dupe.items[0].off, false);
+assert.equal(dupe.items[0].note, "설거지");
+assert.deepEqual(dupe.leftovers, []);
+
+// 예약이 없는 쉬는 루틴은 그대로 쉰다(쉼이 멋대로 풀리지 않는다).
+const stillResting = applyTomorrowRoutineParts(
+  [
+    { id: 10, text: "집안일", note: "", noteState: {}, off: true },
+    { id: 11, text: "독서", note: "", noteState: {}, off: true },
+  ],
+  [{ id: 2, text: "설거지", routineId: 10, routineName: "집안일" }],
+);
+assert.equal(stillResting.items[0].off, false, "예약이 들어온 쪽만 깨운다");
+assert.equal(stillResting.items[1].off, true, "예약 없는 쪽은 계속 쉰다");
 
 /* ── 빈 입력 ── */
 

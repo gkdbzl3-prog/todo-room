@@ -151,4 +151,31 @@ assert.equal(reopened.item.done, false);
 assert.equal(reopened.item.completedAt, null);
 assert.equal(reopened.item.started, true, "끝낸 조각이 남아 있으니 진행 중이다");
 
+/* ── 쉬는 중(off) 루틴에 꼬리표 걸기 ── */
+
+const restingItems = [{ id: 10, text: "독서", off: true }];
+
+// 오늘의 TO-DO: 쉬는 루틴에는 안 건다(오늘 목록에 안 뜨니까) — 평범한 투두가 된다.
+assert.deepEqual(parseRoutineTagInput("[독서] 30분", restingItems), { text: "[독서] 30분" });
+
+// 미리 세우는 TO-DO: 걸 수 있다. 날짜가 바뀌어 예약이 들어갈 때 쉼이 풀린다.
+assert.deepEqual(parseRoutineTagInput("[독서] 30분", restingItems, { allowOff: true }), {
+  text: "30분",
+  routineId: 10,
+  routineName: "독서",
+});
+
+// 쉬지 않는 루틴은 두 경로 모두 그대로 걸린다.
+const awake = [{ id: 10, text: "독서" }];
+assert.deepEqual(parseRoutineTagInput("[독서] 30분", awake), {
+  text: "30분",
+  routineId: 10,
+  routineName: "독서",
+});
+assert.deepEqual(parseRoutineTagInput("[독서] 30분", awake, { allowOff: true }), {
+  text: "30분",
+  routineId: 10,
+  routineName: "독서",
+});
+
 console.log("routine state tests passed");
