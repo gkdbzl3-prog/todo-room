@@ -5803,7 +5803,7 @@ function HabitPanel({
               });
             }}
           >
-            <option value="">루틴 ▾</option>
+            <option value="">루틴</option>
             {routineNames.map((n) => (
               <option key={n} value={n}>
                 {n}

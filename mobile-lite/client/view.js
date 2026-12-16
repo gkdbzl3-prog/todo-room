@@ -925,7 +925,7 @@ function renderHabitPanel() {
   return `<div class="room-layout"><div class="todo-panel habit-panel">
 <h2>해빗 <span class="count-badge">${esc(monthLabel(ym))}</span></h2>
 <p class="reset-notice">그날 같은 이름의 루틴이나 오늘의 TO-DO를 완료하면 칸이 저절로 채워져요. [외국어] 일본어처럼 적으면 그 루틴의 세부 항목을 따라가요.</p>
-<div class="habit-input-row"><select class="routine-section-select habit-routine-select" data-change="habit-pick" data-value="" aria-label="루틴에서 고르기"><option value="">루틴 ▾</option>${options}</select><input data-k="habit-input" data-enter="add-habit" placeholder="해빗 이름 (루틴 항목)"><button class="btn-add" data-action="add-habit">추가</button></div>
+<div class="habit-input-row"><select class="routine-section-select habit-routine-select" data-change="habit-pick" data-value="" aria-label="루틴에서 고르기"><option value="">루틴</option>${options}</select><input data-k="habit-input" data-enter="add-habit" placeholder="해빗 이름 (루틴 항목)"><button class="btn-add" data-action="add-habit">추가</button></div>
 ${list}
 </div></div>`;
 }
