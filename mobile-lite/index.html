@@ -306,7 +306,12 @@ body,
   order: 1;
 }
 
-/* 모바일: 월간은 인증 목록 바로 위. 인증 목록은 요약이라 가장 뒤에 온다. */
+/* 모바일: 래퍼를 지워서 두 칸이 바깥 순서를 그대로 쓰게 한다.
+   월간은 인증 목록 바로 위, 인증 목록은 요약이라 가장 뒤에 온다. */
+.my-column-center {
+  display: contents;
+}
+
 .my-panel-monthly {
   order: 2;
 }
@@ -981,6 +986,58 @@ input:focus {
   font-size: 12px;
   font-weight: 600;
   color: rgba(255, 199, 140, 0.95);
+}
+
+/* 지난달에서 넘어온 개수 — 누르면 닫히는 한 줄짜리 소식 */
+.month-carry-notice {
+  display: block;
+  width: 100%;
+  margin: -6px 0 12px;
+  padding: 6px 10px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.78);
+  cursor: pointer;
+}
+
+/* "[25] 카드값"으로 적었을 때 붙는 기한 꼬리표 */
+.todo-due-tag {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: rgba(255, 255, 255, 0.8);
+  white-space: nowrap;
+}
+
+.todo-due-tag.soon {
+  background: rgba(255, 199, 140, 0.18);
+  border-color: rgba(255, 199, 140, 0.45);
+  color: rgba(255, 214, 170, 0.98);
+}
+
+.todo-due-tag.today,
+.todo-due-tag.over {
+  background: rgba(255, 94, 72, 0.22);
+  border-color: rgba(255, 94, 72, 0.5);
+  color: rgba(255, 190, 178, 0.98);
+}
+
+/* 멤버 카드 미니 목록 — 글자에서 날짜를 떼어냈으니 여기서 따로 보여준다 */
+.mini-due {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.6;
+  white-space: nowrap;
 }
 
 /* (멤버 미니 상태는 동그라미 색으로만 표현) */

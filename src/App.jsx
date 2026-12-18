@@ -86,6 +86,7 @@ import {
 import { buildCarryMerge, pickCarrySource, resetTodosForNewDay } from "./dailyCarry";
 import { mergeWeeklyForNewWeek, sameWeeklyTodos } from "./weeklyKeep";
 import { mergeMonthlyForNewMonth, sameMonthlyTodos } from "./monthlyKeep";
+import { dueState, dueTagText, parseDueDay } from "./dueDate";
 import {
   historicalMonthKeys,
   monthCountdownText,
@@ -1078,6 +1079,9 @@ export default function App() {
   const dailyStorageKey = `todoRoom_daily_${uid}_${currentDayKey}`;
   const weeklyStorageKey = `todoRoom_weekly_${uid}_${currentWeekKey}`;
   const monthlyStorageKey = `todoRoom_monthly_${uid}_${currentMonthKey}`;
+  // 지난달에서 이어받은 개수를 적어두는 자리. 이어받기는 기기당 달마다 한 번만
+  // 도니까, 새로고침해도 알림이 남아 있으려면 결과를 따로 남겨야 한다.
+  const monthlyCarryKey = `todoRoom_monthlyCarry_${uid}_${currentMonthKey}`;
   const tomorrowStorageKey = `todoRoom_tomorrow_${uid}`;
   const routineStorageKey = routineStorageKeyFor(uid);
   // Firestore 루틴 문서 id (닉네임 기준 — 같은 닉네임이면 기기 간 동기화됨)
@@ -1098,6 +1102,7 @@ export default function App() {
   const [myDaily, setMyDaily] = useState(() => loadStoredTodos(dailyStorageKey));
   const [myWeekly, setMyWeekly] = useState(() => loadStoredTodos(weeklyStorageKey));
   const [myMonthly, setMyMonthly] = useState(() => loadStoredTodos(monthlyStorageKey));
+  const [monthlyCarryCount, setMonthlyCarryCount] = useState(0);
   const [myTomorrow, setMyTomorrow] = useState(
     () => loadStoredTomorrow(tomorrowStorageKey).todos
   );
@@ -1274,6 +1279,11 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [monthlyStorageKey]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setMonthlyCarryCount(Number(localStorage.getItem(monthlyCarryKey)) || 0);
+  }, [monthlyCarryKey]);
 
   useEffect(() => {
     // 저장소 키가 바뀌면 해당 사용자의 로컬 이벤트로 즉시 전환한다.
@@ -2675,6 +2685,11 @@ export default function App() {
           return;
         }
 
+        // 이번 달 문서에 없던 것만 "이어받은 것"이다. 이미 이번 달에 적은 항목은
+        // 병합 결과에 그대로 들어 있지만 넘어온 게 아니다.
+        const thisIds = new Set(thisTodos.map((todo) => todo?.id));
+        const carriedCount = merged.filter((todo) => !thisIds.has(todo?.id)).length;
+
         pendingMonthlyTodosRef.current = merged;
         setMyMonthly(merged);
         await writeSetDoc(thisRef, {
@@ -2684,6 +2699,13 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
         localStorage.setItem(carryKey, "done");
+        if (carriedCount > 0) {
+          localStorage.setItem(
+            `todoRoom_monthlyCarry_${uid}_${currentMonthKey}`,
+            String(carriedCount)
+          );
+          setMonthlyCarryCount(carriedCount);
+        }
       } catch (error) {
         console.error("Failed to carry over monthly todos", error);
       }
@@ -3458,13 +3480,27 @@ export default function App() {
   };
 
   const addMonthly = () => {
-    const text = monthlyTodoText.trim();
+    // "[25] 카드값 정리" -> 25일까지 할 일. 숫자가 아닌 대괄호는 글자 그대로 남는다.
+    const { text, dueDay } = parseDueDay(monthlyTodoText);
     if (!text) return;
     commitMyMonthly([
       ...myMonthly,
-      { id: Date.now(), text, done: false, started: false, createdAt: Date.now() },
+      {
+        id: Date.now(),
+        text,
+        done: false,
+        started: false,
+        createdAt: Date.now(),
+        ...(dueDay ? { dueDay } : {}),
+      },
     ]);
     setMonthlyTodoText("");
+  };
+
+  // 이어받기 알림은 한 줄짜리 소식이라 누르면 닫고 그 달엔 다시 안 띄운다.
+  const dismissMonthlyCarry = () => {
+    localStorage.removeItem(monthlyCarryKey);
+    setMonthlyCarryCount(0);
   };
 
   const cycleMonthly = (id) => {
@@ -3533,6 +3569,8 @@ export default function App() {
   const weekEndNotice = useMemo(() => getWeekEndNotice(), [currentDayKey]);
   // 월간 안내도 같은 이유로 날짜에 매단다 — 하루가 지나면 남은 날이 하나 줄어든다.
   const monthCountdown = useMemo(() => getMonthCountdown(), [currentDayKey]);
+  // 날짜 꼬리표(D-day)의 기준일. 날짜가 바뀌면 같이 다시 센다.
+  const dueBaseDate = useMemo(() => getEffectiveDate(), [currentDayKey]);
   // 루틴 detail에서 올라온 투두 — 저장은 루틴 쪽에만 되고, 목록/카운트에만 합류한다.
   const routineNoteTodos = useMemo(
     () => getRoutineNoteTodos(myRoutine.items),
@@ -4631,6 +4669,10 @@ export default function App() {
             />
           </section>
 
+          {/* 가운데 열 — 데스크탑에선 인증 목록(위) + 월간 TO-DO(아래)가 한 칸에
+              들어간다. 모바일에선 이 래퍼가 display:contents로 사라져서 두 칸이
+              바깥 순서(order)를 그대로 쓴다. */}
+          <div className="my-column-center">
           {/* 월간 TO-DO — 이번 달 안에 할 일. 자리는 모바일에선 인증 목록 위,
               데스크탑에선 인증 목록 아래(가운데 열)다 — CSS에서 정한다. */}
           <section className="my-panel my-panel-monthly">
@@ -4642,12 +4684,22 @@ export default function App() {
                 </span>
               </h2>
               <div className="month-countdown">{monthCountdown}</div>
+              {monthlyCarryCount > 0 && (
+                <button
+                  type="button"
+                  className="month-carry-notice"
+                  onClick={dismissMonthlyCarry}
+                  title="눌러서 닫기"
+                >
+                  지난달에서 {monthlyCarryCount}개 이어받았어요 ×
+                </button>
+              )}
               <div className="todo-input-row">
                 <input
                   value={monthlyTodoText}
                   onChange={(e) => setMonthlyTodoText(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addMonthly()}
-                  placeholder="이번 달 할일 입력"
+                  placeholder="이번 달 할일 ([25] 카드값)"
                 />
                 <button className="btn-add" onClick={addMonthly}>
                   추가
@@ -4666,6 +4718,8 @@ export default function App() {
                       onDelete={deleteMonthly}
                       countedToday={todo.countedAt === currentDayKey}
                       onToggleCounted={toggleMonthlyCountedToday}
+                      dueTag={todo.dueDay ? dueTagText(todo.dueDay, dueBaseDate) : ""}
+                      dueTagState={todo.dueDay ? dueState(todo.dueDay, dueBaseDate) : ""}
                     />
                   ))}
                 </div>
@@ -4699,6 +4753,7 @@ export default function App() {
               )}
             </div>
           </section>
+          </div>
         </div>
       ) : tab === "challenge" ? (
         <ChallengePanel
@@ -5804,7 +5859,7 @@ const CERT_SOURCE_LABEL = {
 };
 
 /* ─────────────── TodoItem ─────────────── */
-function TodoItem({ todo, onCycle, onDelete, countedToday, onToggleCounted, onToggleOneOff, fromRoutine = false }) {
+function TodoItem({ todo, onCycle, onDelete, countedToday, onToggleCounted, onToggleOneOff, fromRoutine = false, dueTag = "", dueTagState = "" }) {
   // 상태: 진행 전 → 진행중 → 완료
   const status = todo.done ? "done" : todo.started ? "doing" : "ready";
   const statusLabel = { ready: "진행 전", doing: "진행중", done: "완료" };
@@ -5817,6 +5872,12 @@ function TodoItem({ todo, onCycle, onDelete, countedToday, onToggleCounted, onTo
       />
 
       <div className="todo-text">{todo.text}</div>
+
+      {dueTag && (
+        <span className={`todo-due-tag ${dueTagState}`} title="이달 안 기한">
+          {dueTag}
+        </span>
+      )}
 
       {fromRoutine && (
         <span className="todo-routine-tag" title="루틴 detail에서 올라온 항목">
@@ -6073,6 +6134,7 @@ function MiniTodoList({ todos }) {
           <span className={todo.done ? "mini-text done" : "mini-text"}>
             {todo.text}
           </span>
+          {todo.dueDay ? <span className="mini-due">{todo.dueDay}일</span> : null}
         </div>
       ))}
     </div>
