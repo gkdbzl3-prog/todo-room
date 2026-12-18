@@ -306,9 +306,13 @@ body,
   order: 1;
 }
 
-/* 모바일: 인증 목록은 요약이라 원본 패널들 뒤에 온다. */
-.my-panel-cert {
+/* 모바일: 월간은 인증 목록 바로 위. 인증 목록은 요약이라 가장 뒤에 온다. */
+.my-panel-monthly {
   order: 2;
+}
+
+.my-panel-cert {
+  order: 3;
 }
 
 /* ─── 내 카드 ─── */
@@ -960,6 +964,23 @@ input:focus {
 
 .todo-panel.weekly h2 {
   color: #fce9e4;
+}
+
+/* ─── 월간 패널 ─── */
+.todo-panel.monthly {
+  border-color: rgba(129, 140, 248, 0.25);
+}
+
+.todo-panel.monthly h2 {
+  color: #fce9e4;
+}
+
+/* 월간 TO-DO 머리 아래 늘 보이는 남은 기간 안내 */
+.month-countdown {
+  margin: -8px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 199, 140, 0.95);
 }
 
 /* (멤버 미니 상태는 동그라미 색으로만 표현) */
@@ -3258,7 +3279,7 @@ function latestByMember(records) {
 // 현재 문서는 그대로 두고, 현재 문서가 없는 사람만 최신 과거 문서에서 이월한다.
 // 빈/완료 목록도 최신 상태다. 더 오래된 미완료를 찾으면 삭제한 일이 부활한다.
 // 표시용 계산일 뿐 다른 사람의 Firestore 문서를 쓰거나 접속 시각을 갱신하지 않는다.
-function projectMemberCarry(currentRecords, history, kind, weekStart) {
+function projectMemberCarry(currentRecords, history, kind, periodStart) {
   const result = latestByMember(currentRecords);
   const seen = new Set(result.keys());
   const periods = [...history].sort((a, b) => b.key.localeCompare(a.key));
@@ -3266,10 +3287,11 @@ function projectMemberCarry(currentRecords, history, kind, weekStart) {
     for (const [key, record] of latestByMember(period.records)) {
       if (seen.has(key)) continue;
       seen.add(key);
-      const todos = kind === "weekly"
-        ? mergeWeeklyForNewWeek(record.todos, [], weekStart)
+      // 주간·월간은 같은 규칙(기간 시작 전에 끝낸 것만 버림), 데일리는 하루 리셋.
+      const todos = kind === "weekly" || kind === "monthly"
+        ? mergeWeeklyForNewWeek(record.todos, [], periodStart)
         : resetTodosForNewDay(record.todos);
-      // 최근 접속한 날의 빈 목록도 활동 근거다. 버리면 오래된 주간 투두만
+      // 최근 접속한 날의 빈 목록도 활동 근거다. 버리면 오래된 주간·월간 투두만
       // 있는 멤버가 접속 다음 날 다시 장기미접속으로 오인된다.
       if (todos.length || isMemberRecentlyActive(record)) {
         result.set(key, { ...record, todos, fromHistory: true });
@@ -3285,8 +3307,8 @@ return { projectMemberCarry };
 __m.todayCertList = (() => {
 // 인증용 모아보기 목록.
 //
-// 오늘 하루를 인증할 때 화면 세 군데(오늘의 TO-DO, 주간 투두의 📌 항목, 루틴)를
-// 번갈아 봐야 했다. 그 셋을 한 줄짜리 읽기 전용 목록으로 합친다.
+// 오늘 하루를 인증할 때 화면 여러 군데(오늘의 TO-DO, 주간·월간 투두의 📌 항목,
+// 루틴)를 번갈아 봐야 했다. 그것들을 한 줄짜리 읽기 전용 목록으로 합친다.
 //
 // 중복은 호출 측이 넘기는 값으로 이미 걸러진다: 오늘 투두에는 루틴 detail에서
 // 올라온 항목(fromRoutine)이 섞여 있고, 루틴 쪽에는 isRoutineCountable로 그
@@ -3313,7 +3335,13 @@ function toRow(item, source) {
   };
 }
 
-function buildCertList({ dailyTodos, weeklyTodos, routineItems, dayKey } = {}) {
+function buildCertList({
+  dailyTodos,
+  weeklyTodos,
+  monthlyTodos,
+  routineItems,
+  dayKey,
+} = {}) {
   const rows = [];
 
   toArray(dailyTodos).forEach((todo) => {
@@ -3324,6 +3352,12 @@ function buildCertList({ dailyTodos, weeklyTodos, routineItems, dayKey } = {}) {
   toArray(weeklyTodos)
     .filter((todo) => dayKey && todo.countedAt === dayKey)
     .forEach((todo) => rows.push(toRow(todo, "weekly")));
+
+  // 월간도 같은 규칙 — 📌로 찍은 것만 오늘 인증 대상이다. 안 그러면 한 달치
+  // 목록이 통째로 오늘 인증 목록에 쏟아진다.
+  toArray(monthlyTodos)
+    .filter((todo) => dayKey && todo.countedAt === dayKey)
+    .forEach((todo) => rows.push(toRow(todo, "monthly")));
 
   toArray(routineItems).forEach((item) => rows.push(toRow(item, "routine")));
 
@@ -3691,9 +3725,14 @@ function choosePreferredNicknameMatch(a, b) {
   return getNicknameMatchUpdatedAt(b) > getNicknameMatchUpdatedAt(a) ? b : a;
 }
 
+// 월간 문서는 "어느 uid가 진짜 나인가"를 고르는 비교(choosePreferredNicknameMatch)에
+// 끼워 넣지 않는다. 월간은 한 달을 이어받으므로 오래 머문 기기 쪽이 늘 더 길어서,
+// 그걸 근거로 삼으면 방금 쓰던 기기 대신 옛 기기가 이긴다. 여기서는 고른 뒤
+// 목록을 되살리는 데만 쓴다.
 function collectNicknameMatches({
   dailyRecords,
   weeklyRecords,
+  monthlyRecords = [],
   eventRecords = [],
   recentMatch,
 }) {
@@ -3707,13 +3746,16 @@ function collectNicknameMatches({
         avatar: "",
         dailyTodos: [],
         weeklyTodos: [],
+        monthlyTodos: [],
         events: [],
         recentTodos: [],
         hasDailyDoc: false,
         hasWeeklyDoc: false,
+        hasMonthlyDoc: false,
         hasEventsDoc: false,
         dailyUpdatedAt: null,
         weeklyUpdatedAt: null,
+        monthlyUpdatedAt: null,
         eventUpdatedAt: null,
         recentUpdatedAt: null,
       });
@@ -3760,6 +3802,17 @@ function collectNicknameMatches({
       match.weeklyTodos = nextWeeklyTodos;
       match.weeklyUpdatedAt = record.updatedAt || match.weeklyUpdatedAt;
     }
+  });
+
+  // 월간 문서는 닉네임당 한 달에 하나뿐이라(legacy 키가 없다) 고를 일이 없다.
+  monthlyRecords.forEach((record) => {
+    if (!isValidUid(record.id)) return;
+    const match = ensureMatch(record.id);
+    match.nickname = record.nickname || match.nickname;
+    match.avatar = match.avatar || record.avatar || "";
+    match.monthlyTodos = Array.isArray(record.todos) ? record.todos : [];
+    match.hasMonthlyDoc = true;
+    match.monthlyUpdatedAt = record.updatedAt || match.monthlyUpdatedAt;
   });
 
   eventRecords.forEach((record) => {
@@ -4433,6 +4486,7 @@ function getMemberTodoTotal(member) {
   return (
     getTodoCount(member?.todos) +
     getTodoCount(member?.weeklyTodos) +
+    getTodoCount(member?.monthlyTodos) +
     getTodoCount(member?.tomorrowTodos)
   );
 }
@@ -4693,7 +4747,12 @@ const routineDocIdFor = (nickname) => {
   return n ? `nick_${encodeURIComponent(n)}` : "";
 };
 
-const CERT_SOURCE_LABEL = { daily: "오늘", weekly: "주간 📌", routine: "루틴" };
+const CERT_SOURCE_LABEL = {
+  daily: "오늘",
+  weekly: "주간 📌",
+  monthly: "월간 📌",
+  routine: "루틴",
+};
 /* ───────── 라이트 버전 화면/동기화 ───────── */
 /* ═══════════ 상태 · 저장 · 동기화 ═══════════
    원본 React 앱은 Firestore 실시간 구독으로 화면을 맞춘다. 라이트 버전은

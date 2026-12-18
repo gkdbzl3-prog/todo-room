@@ -94,9 +94,14 @@ export function choosePreferredNicknameMatch(a, b) {
   return getNicknameMatchUpdatedAt(b) > getNicknameMatchUpdatedAt(a) ? b : a;
 }
 
+// 월간 문서는 "어느 uid가 진짜 나인가"를 고르는 비교(choosePreferredNicknameMatch)에
+// 끼워 넣지 않는다. 월간은 한 달을 이어받으므로 오래 머문 기기 쪽이 늘 더 길어서,
+// 그걸 근거로 삼으면 방금 쓰던 기기 대신 옛 기기가 이긴다. 여기서는 고른 뒤
+// 목록을 되살리는 데만 쓴다.
 export function collectNicknameMatches({
   dailyRecords,
   weeklyRecords,
+  monthlyRecords = [],
   eventRecords = [],
   recentMatch,
 }) {
@@ -110,13 +115,16 @@ export function collectNicknameMatches({
         avatar: "",
         dailyTodos: [],
         weeklyTodos: [],
+        monthlyTodos: [],
         events: [],
         recentTodos: [],
         hasDailyDoc: false,
         hasWeeklyDoc: false,
+        hasMonthlyDoc: false,
         hasEventsDoc: false,
         dailyUpdatedAt: null,
         weeklyUpdatedAt: null,
+        monthlyUpdatedAt: null,
         eventUpdatedAt: null,
         recentUpdatedAt: null,
       });
@@ -163,6 +171,17 @@ export function collectNicknameMatches({
       match.weeklyTodos = nextWeeklyTodos;
       match.weeklyUpdatedAt = record.updatedAt || match.weeklyUpdatedAt;
     }
+  });
+
+  // 월간 문서는 닉네임당 한 달에 하나뿐이라(legacy 키가 없다) 고를 일이 없다.
+  monthlyRecords.forEach((record) => {
+    if (!isValidUid(record.id)) return;
+    const match = ensureMatch(record.id);
+    match.nickname = record.nickname || match.nickname;
+    match.avatar = match.avatar || record.avatar || "";
+    match.monthlyTodos = Array.isArray(record.todos) ? record.todos : [];
+    match.hasMonthlyDoc = true;
+    match.monthlyUpdatedAt = record.updatedAt || match.monthlyUpdatedAt;
   });
 
   eventRecords.forEach((record) => {

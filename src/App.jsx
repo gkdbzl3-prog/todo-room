@@ -85,6 +85,14 @@ import {
 } from "./challengeProgress";
 import { buildCarryMerge, pickCarrySource, resetTodosForNewDay } from "./dailyCarry";
 import { mergeWeeklyForNewWeek, sameWeeklyTodos } from "./weeklyKeep";
+import { mergeMonthlyForNewMonth, sameMonthlyTodos } from "./monthlyKeep";
+import {
+  historicalMonthKeys,
+  monthCountdownText,
+  monthKeyForDateKey,
+  monthKeyFromDate,
+  monthStartMsFrom,
+} from "./monthPeriod";
 import { buildCertList } from "./todayCertList";
 import { projectMemberCarry } from "./memberCarry.js";
 import {
@@ -141,6 +149,12 @@ function legacyWeekKey() {
   d.setDate(d.getDate() - ((day + 6) % 7));
   return formatUtcDateKey(d);
 }
+
+// 이번 달 키("YYYY-MM"). 하루 경계가 새벽 2시라 월 경계도 1일 새벽 2시다.
+const monthKey = () => monthKeyFromDate(getEffectiveDate());
+
+// 월간 TO-DO 머리에 띄울 남은 기간 안내 ("1월까지 13일 남았습니다").
+const getMonthCountdown = () => monthCountdownText(getEffectiveDate());
 
 // 이번 주(월~일)가 며칠 남았는지. 일요일이면 0 = 오늘이 마지막 날.
 function daysLeftInWeek() {
@@ -457,6 +471,7 @@ function saveCachedMemberSnapshot(key, members) {
       avatar: member.avatar || "",
       todos: member.todos || [],
       weeklyTodos: member.weeklyTodos || [],
+      monthlyTodos: member.monthlyTodos || [],
       routineItems: member.routineItems || [],
       routineDoneDate: member.routineDoneDate || "",
       events: member.events || [],
@@ -540,6 +555,7 @@ function getMemberTodoTotal(member) {
   return (
     getTodoCount(member?.todos) +
     getTodoCount(member?.weeklyTodos) +
+    getTodoCount(member?.monthlyTodos) +
     getTodoCount(member?.tomorrowTodos)
   );
 }
@@ -716,6 +732,30 @@ function attachTomorrows(displayMembers, tomorrowMembers, todayKey) {
 }
 
 // Attach event data to display members by matching nickname.
+// 월간 문서를 이미 떠 있는 멤버 카드에 붙인다. mergeDisplayMembers를 건드리지
+// 않는 이유: 월간만 있고 daily/weekly/루틴 어디에도 없는 사람은 애초에 방에서
+// 활동한 근거가 없다. 월간 문서는 한 달을 이어받아 오래 남으므로, 그걸 존재
+// 근거로 삼으면 떠난 사람이 한 달 내내 방에 남는다.
+function attachMonthlyTodos(displayMembers, monthlyMembers) {
+  if (!monthlyMembers || !monthlyMembers.length) return displayMembers;
+  const map = new Map();
+  monthlyMembers.forEach((mm) => {
+    const nicknameKey = normalizeNickname(mm.nickname);
+    if (nicknameKey) map.set(`nick:${nicknameKey}`, mm);
+    if (mm.id) map.set(`id:${mm.id}`, mm);
+  });
+  return displayMembers.map((m) => {
+    const keys = [];
+    const nicknameKey = normalizeNickname(m.nickname);
+    if (nicknameKey) keys.push(`nick:${nicknameKey}`);
+    if (m.id) keys.push(`id:${m.id}`);
+    const mm = keys.map((key) => map.get(key)).find(Boolean) || null;
+    const items = mm?.todos || [];
+    if (!items.length) return m;
+    return { ...m, monthlyTodos: items };
+  });
+}
+
 function attachEvents(displayMembers, eventMembers) {
   if (!eventMembers || !eventMembers.length) return displayMembers;
   const map = new Map();
@@ -885,6 +925,7 @@ function getBadge(doneCount, totalCount) {
 /* ── Firestore 경로 ── */
 const dailyCol = (date) => `daily/${date}/users`;
 const weeklyCol = (wk) => `weekly/${wk}/users`;
+const monthlyCol = (mk) => `monthly/${mk}/users`;
 const historyDatesCol = () => "historyDates";
 const routineCol = () => "routines";
 const eventsCol = () => "events";
@@ -994,11 +1035,12 @@ function saveBackups(backups) {
   try { localStorage.setItem(BACKUP_KEY, JSON.stringify(backups)); }
   catch (err) { console.warn("backup save failed (storage full?)", err); }
 }
-async function captureBackupSnapshot(currentDayKey, currentWeekKey) {
+async function captureBackupSnapshot(currentDayKey, currentWeekKey, currentMonthKey) {
   const cols = [
     ["routines", routineCol()],
     ["daily", dailyCol(currentDayKey)],
     ["weekly", weeklyCol(currentWeekKey)],
+    ["monthly", monthlyCol(currentMonthKey)],
     ["tomorrows", tomorrowCol()],
   ];
   const data = {};
@@ -1028,12 +1070,14 @@ export default function App() {
   // 인터벌 콜백(빈 deps)에서 최신 day key를 비교하기 위한 ref. setCurrentDayKey와 동기 유지.
   const dayKeyRef = useRef(currentDayKey);
   const [currentWeekKey, setCurrentWeekKey] = useState(() => weekKey());
+  const [currentMonthKey, setCurrentMonthKey] = useState(() => monthKey());
   const [nickname, setNickname] = useState(getSavedNickname);
   const [avatar, setAvatar] = useState(getSavedAvatar);
   const [nicknameConfirmed, setNicknameConfirmed] = useState(!!getSavedNickname());
 
   const dailyStorageKey = `todoRoom_daily_${uid}_${currentDayKey}`;
   const weeklyStorageKey = `todoRoom_weekly_${uid}_${currentWeekKey}`;
+  const monthlyStorageKey = `todoRoom_monthly_${uid}_${currentMonthKey}`;
   const tomorrowStorageKey = `todoRoom_tomorrow_${uid}`;
   const routineStorageKey = routineStorageKeyFor(uid);
   // Firestore 루틴 문서 id (닉네임 기준 — 같은 닉네임이면 기기 간 동기화됨)
@@ -1049,9 +1093,11 @@ export default function App() {
   // 투두
   const [todoText, setTodoText] = useState("");
   const [weeklyTodoText, setWeeklyTodoText] = useState("");
+  const [monthlyTodoText, setMonthlyTodoText] = useState("");
   const [tomorrowText, setTomorrowText] = useState("");
   const [myDaily, setMyDaily] = useState(() => loadStoredTodos(dailyStorageKey));
   const [myWeekly, setMyWeekly] = useState(() => loadStoredTodos(weeklyStorageKey));
+  const [myMonthly, setMyMonthly] = useState(() => loadStoredTodos(monthlyStorageKey));
   const [myTomorrow, setMyTomorrow] = useState(
     () => loadStoredTomorrow(tomorrowStorageKey).todos
   );
@@ -1082,6 +1128,7 @@ export default function App() {
   const myDailyRef = useRef(myDaily);
   const previousRoutineStorageKeyRef = useRef(routineStorageKey);
   const pendingWeeklyTodosRef = useRef(null);
+  const pendingMonthlyTodosRef = useRef(null);
   // 아직 원격에서 되돌아오지 않은 오늘 목록. 주간 목록이 쓰던 보호를 오늘에도 건다.
   const pendingDailyTodosRef = useRef(null);
   const [routineText, setRoutineText] = useState("");
@@ -1091,6 +1138,7 @@ export default function App() {
   // 다른 멤버
   const [members, setMembers] = useState([]);
   const [weeklyMembers, setWeeklyMembers] = useState([]);
+  const [monthlyMembers, setMonthlyMembers] = useState([]);
   const [routineMembers, setRoutineMembers] = useState([]);
   const [eventMembers, setEventMembers] = useState([]);
   const [challengeMembers, setChallengeMembers] = useState([]);
@@ -1100,6 +1148,7 @@ export default function App() {
   const [historyDates, setHistoryDates] = useState([]);
   const [historyData, setHistoryData] = useState(null);
   const [historyWeeklyData, setHistoryWeeklyData] = useState(null);
+  const [historyMonthlyData, setHistoryMonthlyData] = useState(null);
   const [selectedDate, setSelectedDate] = useState(null);
   const ghostSweepRef = useRef("");
   const presenceRef = useRef("");
@@ -1109,6 +1158,7 @@ export default function App() {
   const [dailyReadyKey, setDailyReadyKey] = useState("");
   const skipDailyStorageSaveRef = useRef(false);
   const skipWeeklyStorageSaveRef = useRef(false);
+  const skipMonthlyStorageSaveRef = useRef(false);
   const memberSnapshotSavedRef = useRef("");
   const legacyWeekKeyValue = legacyWeekKey();
   const currentMembersReadyKey = `${uid}:${nickname}:${currentDayKey}:${currentWeekKey}:${legacyWeekKeyValue}`;
@@ -1169,12 +1219,14 @@ export default function App() {
     const timer = window.setInterval(() => {
       const nextDayKey = todayKey();
       const nextWeekKey = weekKey();
+      const nextMonthKey = monthKey();
 
       if (nextDayKey !== dayKeyRef.current) {
         dayKeyRef.current = nextDayKey;
         setCurrentDayKey(nextDayKey);
       }
       setCurrentWeekKey((prev) => (prev === nextWeekKey ? prev : nextWeekKey));
+      setCurrentMonthKey((prev) => (prev === nextMonthKey ? prev : nextMonthKey));
     }, 10000);
 
     return () => {
@@ -1208,6 +1260,20 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [weeklyStorageKey]);
+
+  useEffect(() => {
+    skipMonthlyStorageSaveRef.current = true;
+    // 달이 바뀌면 지난달 목록에 걸어둔 보호를 푼다 — 안 그러면 지난달 목록이
+    // 이번 달 스냅샷을 계속 이긴다(주간과 같은 이유).
+    pendingMonthlyTodosRef.current = null;
+    const timer = window.setTimeout(() => {
+      setMyMonthly(loadStoredTodos(monthlyStorageKey));
+    }, 0);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [monthlyStorageKey]);
 
   useEffect(() => {
     // 저장소 키가 바뀌면 해당 사용자의 로컬 이벤트로 즉시 전환한다.
@@ -1318,30 +1384,37 @@ export default function App() {
         ? [currentWeekKey]
         : [currentWeekKey, legacyWeekKeyValue];
 
-    const [dailyMatches, weeklyMatchGroups, eventMatches] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, dailyCol(currentDayKey)),
-          where("nickname", "==", normalizedNickname)
-        )
-      ),
-      Promise.all(
-        weeklyKeys.map((wk) =>
-          getDocs(
-            query(
-              collection(db, weeklyCol(wk)),
-              where("nickname", "==", normalizedNickname)
+    const [dailyMatches, weeklyMatchGroups, monthlyMatches, eventMatches] =
+      await Promise.all([
+        getDocs(
+          query(
+            collection(db, dailyCol(currentDayKey)),
+            where("nickname", "==", normalizedNickname)
+          )
+        ),
+        Promise.all(
+          weeklyKeys.map((wk) =>
+            getDocs(
+              query(
+                collection(db, weeklyCol(wk)),
+                where("nickname", "==", normalizedNickname)
+              )
             )
           )
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, eventsCol()),
-          where("nickname", "==", normalizedNickname)
-        )
-      ),
-    ]);
+        ),
+        getDocs(
+          query(
+            collection(db, monthlyCol(currentMonthKey)),
+            where("nickname", "==", normalizedNickname)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, eventsCol()),
+            where("nickname", "==", normalizedNickname)
+          )
+        ),
+      ]);
 
     const dailyRecords = dailyMatches.docs.map((docSnap) => ({
       id: docSnap.id,
@@ -1353,6 +1426,10 @@ export default function App() {
         ...docSnap.data(),
       }))
     );
+    const monthlyRecords = monthlyMatches.docs.map((docSnap) => ({
+      id: docSnap.id,
+      ...docSnap.data(),
+    }));
     const eventRecords = eventMatches.docs.map((docSnap) => ({
       id: docSnap.id,
       ...docSnap.data(),
@@ -1361,10 +1438,11 @@ export default function App() {
     return collectNicknameMatches({
       dailyRecords,
       weeklyRecords,
+      monthlyRecords,
       eventRecords,
       recentMatch: null,
     });
-  }, [currentDayKey, currentWeekKey, legacyWeekKeyValue]);
+  }, [currentDayKey, currentWeekKey, currentMonthKey, legacyWeekKeyValue]);
 
   const resolveNicknameSession = useCallback(
     async (rawNickname, fallbackAvatar = avatarPick) => {
@@ -1389,8 +1467,10 @@ export default function App() {
 
         if (bestMatch) {
           pendingDailyTodosRef.current = null;
+          pendingMonthlyTodosRef.current = null;
           setMyDaily(bestMatch.hasDailyDoc ? bestMatch.dailyTodos : []);
           setMyWeekly(bestMatch.hasWeeklyDoc ? bestMatch.weeklyTodos : []);
+          setMyMonthly(bestMatch.hasMonthlyDoc ? bestMatch.monthlyTodos : []);
           if (bestMatch.hasEventsDoc) setEvents(bestMatch.events || []);
         }
 
@@ -1488,6 +1568,36 @@ export default function App() {
       nicknameConfirmed,
       currentWeekKey,
       legacyWeekKeyValue,
+      syncDuplicateNicknameDocs,
+      writeOwnListDoc,
+    ]
+  );
+
+  const syncMyMonthly = useCallback(
+    (todos) => {
+      if (!nicknameConfirmed || !uid) return;
+      const payload = {
+        nickname,
+        avatar,
+        todos,
+        updatedAt: serverTimestamp(),
+      };
+
+      void writeOwnListDoc(monthlyCol(currentMonthKey), uid, payload).catch((error) => {
+        console.error("Failed to sync monthly todos", error);
+      });
+      void syncDuplicateNicknameDocs(monthlyCol(currentMonthKey), nickname, payload).catch(
+        (error) => {
+          console.error("Failed to sync duplicate monthly todos", error);
+        }
+      );
+    },
+    [
+      uid,
+      nickname,
+      avatar,
+      nicknameConfirmed,
+      currentMonthKey,
       syncDuplicateNicknameDocs,
       writeOwnListDoc,
     ]
@@ -2180,6 +2290,15 @@ export default function App() {
     saveStoredTodos(weeklyStorageKey, myWeekly);
   }, [weeklyStorageKey, myWeekly]);
 
+  useEffect(() => {
+    if (!monthlyStorageKey) return;
+    if (skipMonthlyStorageSaveRef.current) {
+      skipMonthlyStorageSaveRef.current = false;
+      return;
+    }
+    saveStoredTodos(monthlyStorageKey, myMonthly);
+  }, [monthlyStorageKey, myMonthly]);
+
   /* ── 로컬 프로필이 비었을 때 기존 uuid로 Firestore 복구 ── */
   useEffect(() => {
     if (nicknameConfirmed) return;
@@ -2327,8 +2446,10 @@ export default function App() {
 
         setUid(bestMatch.id);
         pendingDailyTodosRef.current = null;
+        pendingMonthlyTodosRef.current = null;
         setMyDaily(bestMatch.hasDailyDoc ? bestMatch.dailyTodos : []);
         setMyWeekly(bestMatch.hasWeeklyDoc ? bestMatch.weeklyTodos : []);
+        setMyMonthly(bestMatch.hasMonthlyDoc ? bestMatch.monthlyTodos : []);
         if (bestMatch.hasEventsDoc) setEvents(bestMatch.events || []);
       } catch (err) {
         console.error("Nickname reconnect failed:", err);
@@ -2506,6 +2627,74 @@ export default function App() {
       cancelled = true;
     };
   }, [uid, nicknameConfirmed, nickname, avatar, currentWeekKey, legacyWeekKeyValue]);
+
+  /* ── 달이 바뀌면 완수한 월간 투두만 정리하고 나머지는 이어받기 ── */
+  // 주간과 같은 규칙·같은 흐름이다(weeklyReset 참고). 다른 건 기간뿐 —
+  // "이번 달 시작(1일 새벽 2시) 전에 끝낸 것"만 버리고 미완수는 넘어온다.
+  useEffect(() => {
+    if (!nicknameConfirmed || !uid) return;
+    if (isLocalDevHost()) return;
+
+    const carryKey = `todoRoom_monthlyReset_${uid}_${currentMonthKey}`;
+    if (localStorage.getItem(carryKey) === "done") return;
+
+    let cancelled = false;
+
+    const carryOverMonthly = async () => {
+      try {
+        const thisRef = doc(db, monthlyCol(currentMonthKey), uid);
+        const thisSnap = await getDoc(thisRef);
+        const thisData = thisSnap.exists() ? thisSnap.data() : null;
+        const thisTodos = thisData?.todos || [];
+
+        if (cancelled) return;
+
+        let sourceTodos = null;
+        const historySnap = await getDocs(collection(db, historyDatesCol()));
+        if (cancelled) return;
+        const lookupMonths = historicalMonthKeys(
+          historySnap.docs.map((d) => d.data().date).filter(Boolean),
+          currentMonthKey
+        );
+        for (const lookupMonth of lookupMonths) {
+          const snap = await getDoc(doc(db, monthlyCol(lookupMonth), uid));
+          if (cancelled) return;
+          if (snap.exists()) {
+            sourceTodos = snap.data().todos || [];
+            break;
+          }
+        }
+
+        const merged = mergeMonthlyForNewMonth(
+          sourceTodos,
+          thisTodos,
+          monthStartMsFrom(currentMonthKey)
+        );
+        if (sameMonthlyTodos(merged, thisTodos)) {
+          localStorage.setItem(carryKey, "done");
+          return;
+        }
+
+        pendingMonthlyTodosRef.current = merged;
+        setMyMonthly(merged);
+        await writeSetDoc(thisRef, {
+          nickname: thisData?.nickname || nickname,
+          avatar: thisData?.avatar || avatar,
+          todos: merged,
+          updatedAt: serverTimestamp(),
+        });
+        localStorage.setItem(carryKey, "done");
+      } catch (error) {
+        console.error("Failed to carry over monthly todos", error);
+      }
+    };
+
+    void carryOverMonthly();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, nicknameConfirmed, nickname, avatar, currentMonthKey]);
 
   /* ── 진입 시 1회: 내일 투두 자동 이동 ── */
   useEffect(() => {
@@ -2701,6 +2890,7 @@ export default function App() {
     const dailyDocsBySource = new Map();
     let historicalDaily = [];
     let historicalWeekly = [];
+    let historicalMonthly = [];
     let historyGeneration = 0;
     const historyReads = new Map();
     let cancelled = false;
@@ -2835,6 +3025,56 @@ export default function App() {
       )
     );
 
+    // 월간 멤버 리스너. membersReady 게이트에는 넣지 않는다 — 내일 투두 이월 등
+    // 준비 상태를 기다리는 흐름은 월간과 무관하고, 끼워 넣으면 월간 구독이
+    // 늦거나 막혔을 때 그 흐름까지 멈춘다.
+    const applyMonthlyMembers = (records) => {
+      const { preferred: preferredSelf, selfCandidates } = chooseSelfRecord(
+        records,
+        uid,
+        nickname
+      );
+
+      const pendingMonthly = pendingMonthlyTodosRef.current;
+      setMyMonthly((current) => {
+        const next = getOwnTodosFromRemote(current, preferredSelf, pendingMonthly);
+        pendingMonthlyTodosRef.current = next.pendingTodos;
+        return next.todos;
+      });
+
+      setMonthlyMembers(
+        projectMemberCarry(
+          records,
+          historicalMonthly,
+          "monthly",
+          monthStartMsFrom(currentMonthKey)
+        ).filter(
+          (member) =>
+            member.id !== uid &&
+            !hasSameNickname(member, nickname) &&
+            !selfCandidates.some((self) => self.id === member.id)
+        )
+      );
+    };
+
+    let monthlyRecords = [];
+    const unsubMonthly = onSnapshot(
+      collection(db, monthlyCol(currentMonthKey)),
+      (snap) => {
+        const all = [];
+        snap.forEach((d) => {
+          all.push({ id: d.id, ...d.data() });
+        });
+        monthlyRecords = mergeRecordsByNickname(all);
+        const selfMonthly = all.find((record) => record.id === uid);
+        if (selfMonthly) rememberRemoteBase(monthlyCol(currentMonthKey), uid, selfMonthly.todos);
+        applyMonthlyMembers(monthlyRecords);
+      },
+      (error) => {
+        console.error("Failed to subscribe monthly todos", error);
+      }
+    );
+
     // 과거 목록은 날짜당 한 번 읽고, 현재 목록은 위 실시간 구독을 따른다.
     // 전부 읽힌 뒤 한꺼번에 반영해야 늦게 도착한 최신 삭제가 옛 미완료에 가려지지 않는다.
     const readHistoryPeriod = (path, key) => {
@@ -2853,16 +3093,20 @@ export default function App() {
       const generation = ++historyGeneration;
       const days = [...new Set(dates.filter((d) => d < currentDayKey))];
       const weeks = historicalWeekKeys(dates, currentWeekKey, legacyWeekKeyValue);
+      const months = historicalMonthKeys(dates, currentMonthKey);
       try {
-        const [daily, weekly] = await Promise.all([
+        const [daily, weekly, monthly] = await Promise.all([
           Promise.all(days.map((key) => readHistoryPeriod(dailyCol(key), key))),
           Promise.all(weeks.map((key) => readHistoryPeriod(weeklyCol(key), key))),
+          Promise.all(months.map((key) => readHistoryPeriod(monthlyCol(key), key))),
         ]);
         if (cancelled || generation !== historyGeneration) return;
         historicalDaily = daily;
         historicalWeekly = weekly;
+        historicalMonthly = monthly;
         applyDailyMembers();
         applyWeeklyMembers();
+        applyMonthlyMembers(monthlyRecords);
       } catch (error) {
         if (!cancelled) console.error("Failed to load member carry history", error);
       }
@@ -2895,6 +3139,7 @@ export default function App() {
       cancelled = true;
       unsubDaily();
       weeklyUnsubs.forEach((unsubscribe) => unsubscribe());
+      unsubMonthly();
       unsubHistory();
     };
   }, [
@@ -2903,6 +3148,7 @@ export default function App() {
     nickname,
     currentDayKey,
     currentWeekKey,
+    currentMonthKey,
     legacyWeekKeyValue,
     currentMembersReadyKey,
   ]);
@@ -2923,6 +3169,7 @@ export default function App() {
     // 여기서는 비어 있지 않을 때만 동기화한다.
     if (myDailyRef.current.length > 0) syncMyDaily(myDailyRef.current);
     if (myWeekly.length > 0) syncMyWeekly(myWeekly);
+    if (myMonthly.length > 0) syncMyMonthly(myMonthly);
     if (events.length > 0) syncMyEvents(events);
   }, [
     nickname,
@@ -2930,9 +3177,11 @@ export default function App() {
     nicknameConfirmed,
     myDaily,
     myWeekly,
+    myMonthly,
     events,
     syncMyDaily,
     syncMyWeekly,
+    syncMyMonthly,
     syncMyEvents,
   ]);
 
@@ -3201,6 +3450,53 @@ export default function App() {
     syncMyWeekly(next);
   };
 
+  /* ── 월간 투두: 주간과 같은 동작, 기간만 한 달 ── */
+  const commitMyMonthly = (next) => {
+    pendingMonthlyTodosRef.current = next;
+    setMyMonthly(next);
+    syncMyMonthly(next);
+  };
+
+  const addMonthly = () => {
+    const text = monthlyTodoText.trim();
+    if (!text) return;
+    commitMyMonthly([
+      ...myMonthly,
+      { id: Date.now(), text, done: false, started: false, createdAt: Date.now() },
+    ]);
+    setMonthlyTodoText("");
+  };
+
+  const cycleMonthly = (id) => {
+    const target = myMonthly.find((t) => t.id === id);
+    if (target && target.started && !target.done) notifyComplete(target.text, " (월간)");
+    commitMyMonthly(
+      myMonthly.map((t) => {
+        if (t.id !== id) return t;
+        if (!t.started && !t.done) return { ...t, started: true };
+        if (t.started && !t.done) {
+          return { ...t, done: true, completedAt: Date.now() };
+        }
+        return { ...t, started: false, done: false, completedAt: null };
+      })
+    );
+  };
+
+  const deleteMonthly = (id) => {
+    commitMyMonthly(myMonthly.filter((t) => t.id !== id));
+  };
+
+  // 월간 항목을 "오늘 카운트"로 토글 — 인증 목록과 뱃지에 오늘치로 합산된다.
+  const toggleMonthlyCountedToday = (id) => {
+    commitMyMonthly(
+      myMonthly.map((t) => {
+        if (t.id !== id) return t;
+        const isCountedToday = t.countedAt === currentDayKey;
+        return { ...t, countedAt: isCountedToday ? null : currentDayKey };
+      })
+    );
+  };
+
   /* ── 히스토리 조회 ── */
   async function loadHistory(date) {
     setSelectedDate(date);
@@ -3208,8 +3504,9 @@ export default function App() {
     const legacyWk = legacyWeekKeyForDate(date);
     const weeklyKeys = Array.from(new Set([wk, legacyWk]));
 
-    const [dailySnap, ...weeklySnaps] = await Promise.all([
+    const [dailySnap, monthlySnap, ...weeklySnaps] = await Promise.all([
       getDocs(collection(db, dailyCol(date))),
+      getDocs(collection(db, monthlyCol(monthKeyForDateKey(date)))),
       ...weeklyKeys.map((k) => getDocs(collection(db, weeklyCol(k)))),
     ]);
 
@@ -3223,12 +3520,19 @@ export default function App() {
       return records;
     });
     setHistoryWeeklyData(mergeRecordsByNickname(allWeeklyRecords));
+
+    const monthlyData = [];
+    monthlySnap.forEach((d) => monthlyData.push({ id: d.id, ...d.data() }));
+    setHistoryMonthlyData(mergeRecordsByNickname(monthlyData));
   }
 
   /* ── 합산 ── */
   const visibleWeekly = myWeekly;
+  const visibleMonthly = myMonthly;
   // 날짜가 바뀌면(currentDayKey) 다시 계산되어 토/일에 뱃지가 뜬다.
   const weekEndNotice = useMemo(() => getWeekEndNotice(), [currentDayKey]);
+  // 월간 안내도 같은 이유로 날짜에 매단다 — 하루가 지나면 남은 날이 하나 줄어든다.
+  const monthCountdown = useMemo(() => getMonthCountdown(), [currentDayKey]);
   // 루틴 detail에서 올라온 투두 — 저장은 루틴 쪽에만 되고, 목록/카운트에만 합류한다.
   const routineNoteTodos = useMemo(
     () => getRoutineNoteTodos(myRoutine.items),
@@ -3238,16 +3542,18 @@ export default function App() {
     () => [...myDaily, ...routineNoteTodos],
     [myDaily, routineNoteTodos]
   );
-  // 인증용 모아보기 — 오늘의 TO-DO + 주간 📌 + 루틴을 한 목록으로. 읽기 전용이다.
+  // 인증용 모아보기 — 오늘의 TO-DO + 주간 📌 + 월간 📌 + 루틴을 한 목록으로.
+  // 읽기 전용이다.
   const certRows = useMemo(
     () =>
       buildCertList({
         dailyTodos: effectiveDaily,
         weeklyTodos: visibleWeekly,
+        monthlyTodos: visibleMonthly,
         routineItems: routineActiveItems,
         dayKey: currentDayKey,
       }),
-    [effectiveDaily, visibleWeekly, routineActiveItems, currentDayKey]
+    [effectiveDaily, visibleWeekly, visibleMonthly, routineActiveItems, currentDayKey]
   );
 
   const dailyDoneCount = effectiveDaily.filter((t) => t.done).length;
@@ -3255,12 +3561,18 @@ export default function App() {
   const totalDoneCount = dailyDoneCount + weeklyDoneCount + routineDoneCount;
   const totalCount =
     effectiveDaily.length + visibleWeekly.length + routineTotalCount;
-  // "오늘 카운트"로 표시한 주간 항목만 뱃지 계산에 합류 — done이면 done에, 미완이면 total만.
+  // "오늘 카운트"로 표시한 주간·월간 항목만 뱃지 계산에 합류 — done이면 done에,
+  // 미완이면 total만. 찍지 않은 항목은 오늘 하루의 점수와 무관하다.
   const weeklyCountedToday = visibleWeekly.filter((t) => t.countedAt === currentDayKey);
   const weeklyCountedDoneToday = weeklyCountedToday.filter((t) => t.done).length;
+  const monthlyCountedToday = visibleMonthly.filter((t) => t.countedAt === currentDayKey);
+  const monthlyCountedDoneToday = monthlyCountedToday.filter((t) => t.done).length;
   const badge = getBadge(
-    dailyDoneCount + routineDoneCount + weeklyCountedDoneToday,
-    effectiveDaily.length + routineTotalCount + weeklyCountedToday.length
+    dailyDoneCount + routineDoneCount + weeklyCountedDoneToday + monthlyCountedDoneToday,
+    effectiveDaily.length +
+      routineTotalCount +
+      weeklyCountedToday.length +
+      monthlyCountedToday.length
   );
   const closestEvent = pickClosestEvent(events);
 
@@ -3279,6 +3591,7 @@ export default function App() {
       const cols = [
         ["daily", dailyCol(currentDayKey)],
         ["weekly", weeklyCol(currentWeekKey)],
+        ["monthly", monthlyCol(currentMonthKey)],
         ["routines", routineCol()],
       ];
       const map = new Map();
@@ -3569,6 +3882,7 @@ export default function App() {
       const cols = [
         ["daily", dailyCol(currentDayKey)],
         ["weekly", weeklyCol(currentWeekKey)],
+        ["monthly", monthlyCol(currentMonthKey)],
         ["routines", routineCol()],
       ];
       const result = {};
@@ -3603,6 +3917,7 @@ export default function App() {
         routines: (b.data?.routines || []).length,
         daily: (b.data?.daily || []).length,
         weekly: (b.data?.weekly || []).length,
+        monthly: (b.data?.monthly || []).length,
       }));
       console.table(rows);
       return rows;
@@ -3615,7 +3930,11 @@ export default function App() {
       return b;
     };
     window.__backupNow = async () => {
-      const snapshot = await captureBackupSnapshot(currentDayKey, currentWeekKey);
+      const snapshot = await captureBackupSnapshot(
+        currentDayKey,
+        currentWeekKey,
+        currentMonthKey
+      );
       const backups = loadBackups();
       const key = snapshot.iso.slice(0, 10);
       backups[key] = snapshot;
@@ -3646,6 +3965,7 @@ export default function App() {
         routines: routineCol(),
         daily: dailyCol(currentDayKey),
         weekly: weeklyCol(currentWeekKey),
+        monthly: monthlyCol(currentMonthKey),
       };
       let restored = 0;
       for (const [tag, path] of Object.entries(cols)) {
@@ -3763,6 +4083,7 @@ export default function App() {
   const otherMembers = attachChallenges(
       attachTomorrows(
         attachEvents(
+          attachMonthlyTodos(
           attachRoutines(
             // 루틴을 세 번째 인자로도 넘긴다. attachRoutines(바로 아래 인자)는
             // 이미 있는 멤버에 루틴을 붙이기만 해서, daily/weekly 어디에도 없는
@@ -3774,6 +4095,8 @@ export default function App() {
             ).filter((m) => !isSelfMember(m)),
             routineMembers.filter((m) => !isSelfMember(m)),
             currentDayKey
+          ),
+            monthlyMembers.filter((m) => !isSelfMember(m))
           ),
           eventMembers.filter((m) => !isSelfMember(m))
         ),
@@ -3792,6 +4115,7 @@ export default function App() {
       avatar,
       todos: myDaily,
       weeklyTodos: myWeekly,
+      monthlyTodos: myMonthly,
       tomorrowTodos: myTomorrow,
       routineItems: (myRoutine.items || []).map((it) => ({ ...it })),
       routineDoneDate: myRoutine.doneDate || currentDayKey,
@@ -3851,15 +4175,23 @@ export default function App() {
         if (!ghostId || ghostId === uid) continue;
         try {
           // 한 번에 병렬로 모든 doc 읽어서: (1) routine/tomorrow 재확인, (2) 최근 활동 체크.
-          const [dailySnap, tomSnap, evSnap, chSnap, routineSnap, ...weeklySnaps] =
-            await Promise.all([
-              getDoc(doc(db, dailyCol(currentDayKey), ghostId)),
-              getDoc(doc(db, tomorrowCol(), ghostId)),
-              getDoc(doc(db, eventsCol(), ghostId)),
-              getDoc(doc(db, challengesCol(), ghostId)),
-              getDoc(doc(db, routineCol(), ghostId)),
-              ...weekKeys.map((wk) => getDoc(doc(db, weeklyCol(wk), ghostId))),
-            ]);
+          const [
+            dailySnap,
+            tomSnap,
+            evSnap,
+            chSnap,
+            routineSnap,
+            monthlySnap,
+            ...weeklySnaps
+          ] = await Promise.all([
+            getDoc(doc(db, dailyCol(currentDayKey), ghostId)),
+            getDoc(doc(db, tomorrowCol(), ghostId)),
+            getDoc(doc(db, eventsCol(), ghostId)),
+            getDoc(doc(db, challengesCol(), ghostId)),
+            getDoc(doc(db, routineCol(), ghostId)),
+            getDoc(doc(db, monthlyCol(currentMonthKey), ghostId)),
+            ...weekKeys.map((wk) => getDoc(doc(db, weeklyCol(wk), ghostId))),
+          ]);
 
           if (routineSnap.exists() && (routineSnap.data().items || []).length > 0) continue;
           if (tomSnap.exists() && (tomSnap.data().todos || []).length > 0) continue;
@@ -3872,7 +4204,15 @@ export default function App() {
 
           // 보호 기간(1주일) 안에 업데이트된 doc이 하나라도 있으면 → skip
           let lastActivity = 0;
-          for (const snap of [dailySnap, tomSnap, evSnap, chSnap, routineSnap, ...weeklySnaps]) {
+          for (const snap of [
+            dailySnap,
+            tomSnap,
+            evSnap,
+            chSnap,
+            routineSnap,
+            monthlySnap,
+            ...weeklySnaps,
+          ]) {
             if (!snap.exists()) continue;
             const ts = snap.data().updatedAt;
             const millis = typeof ts?.toMillis === "function" ? ts.toMillis() : null;
@@ -3888,6 +4228,7 @@ export default function App() {
         const paths = [
           dailyCol(currentDayKey),
           ...weekKeys.map(weeklyCol),
+          monthlyCol(currentMonthKey),
           routineCol(),
           eventsCol(),
           challengesCol(),
@@ -3920,6 +4261,7 @@ export default function App() {
         nickname: member.nickname,
         todos: member.todos,
         weeklyTodos: member.weeklyTodos,
+        monthlyTodos: member.monthlyTodos,
         tomorrowTodos: member.tomorrowTodos,
         routineItems: member.routineItems,
         events: member.events,
@@ -4289,6 +4631,48 @@ export default function App() {
             />
           </section>
 
+          {/* 월간 TO-DO — 이번 달 안에 할 일. 자리는 모바일에선 인증 목록 위,
+              데스크탑에선 인증 목록 아래(가운데 열)다 — CSS에서 정한다. */}
+          <section className="my-panel my-panel-monthly">
+            <div className="todo-panel monthly">
+              <h2>
+                월간 TO-DO{" "}
+                <span className="count-badge">
+                  {visibleMonthly.filter((t) => t.done).length}/{visibleMonthly.length}
+                </span>
+              </h2>
+              <div className="month-countdown">{monthCountdown}</div>
+              <div className="todo-input-row">
+                <input
+                  value={monthlyTodoText}
+                  onChange={(e) => setMonthlyTodoText(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && addMonthly()}
+                  placeholder="이번 달 할일 입력"
+                />
+                <button className="btn-add" onClick={addMonthly}>
+                  추가
+                </button>
+              </div>
+
+              {visibleMonthly.length === 0 ? (
+                <div className="empty">월간 투두가 없어요.</div>
+              ) : (
+                <div className="todo-list">
+                  {visibleMonthly.map((todo) => (
+                    <TodoItem
+                      key={todo.id}
+                      todo={todo}
+                      onCycle={cycleMonthly}
+                      onDelete={deleteMonthly}
+                      countedToday={todo.countedAt === currentDayKey}
+                      onToggleCounted={toggleMonthlyCountedToday}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
           {/* 인증 목록 — 오늘 찍을 것만 한자리에 모은 읽기 전용 요약 */}
           <section className="my-panel my-panel-cert">
             <div className="todo-panel cert-panel">
@@ -4394,6 +4778,7 @@ export default function App() {
             selectedDate={selectedDate}
             data={historyData}
             weeklyData={historyWeeklyData}
+            monthlyData={historyMonthlyData}
             onSelect={loadHistory}
           />
         </>
@@ -5411,7 +5796,12 @@ function ChallengeCard({
   );
 }
 
-const CERT_SOURCE_LABEL = { daily: "오늘", weekly: "주간 📌", routine: "루틴" };
+const CERT_SOURCE_LABEL = {
+  daily: "오늘",
+  weekly: "주간 📌",
+  monthly: "월간 📌",
+  routine: "루틴",
+};
 
 /* ─────────────── TodoItem ─────────────── */
 function TodoItem({ todo, onCycle, onDelete, countedToday, onToggleCounted, onToggleOneOff, fromRoutine = false }) {
@@ -5476,6 +5866,7 @@ function TodoItem({ todo, onCycle, onDelete, countedToday, onToggleCounted, onTo
 /* ─────────────── MemberCard ─────────────── */
 function MemberCard({ member, currentDayKey }) {
   const visibleWeeklyTodos = member.weeklyTodos || [];
+  const visibleMonthlyTodos = member.monthlyTodos || [];
   const visibleTomorrowTodos = member.tomorrowTodos || [];
   // 본인 화면과 같은 규칙: off 루틴은 제외하고, detail이 투두로 올라간 루틴도
   // 루틴 카운트에서 빼고 투두 쪽(memberDailyTodos)에서 센다.
@@ -5493,6 +5884,10 @@ function MemberCard({ member, currentDayKey }) {
     (t) => t.countedAt === currentDayKey
   );
   const weeklyCountedDoneToday = weeklyCountedToday.filter((t) => t.done).length;
+  const monthlyCountedToday = visibleMonthlyTodos.filter(
+    (t) => t.countedAt === currentDayKey
+  );
+  const monthlyCountedDoneToday = monthlyCountedToday.filter((t) => t.done).length;
 
   // Per-section counts for routine summary (detail 포함, off 제외)
   const routineCounts = ROUTINE_SECTIONS.reduce((acc, s) => {
@@ -5513,13 +5908,14 @@ function MemberCard({ member, currentDayKey }) {
     routineDoneSum === routineTotal &&
     routineNoteTodos.every((t) => t.done);
 
-  const totalDone = dailyDone + routineDoneSum + weeklyCountedDoneToday;
-  const totalCount =
-    memberDailyTodos.length + routineTotal + weeklyCountedToday.length;
-  // 뱃지 = 오늘 daily + 루틴 + "오늘 카운트" 표시된 주간만
+  const countedDoneToday = weeklyCountedDoneToday + monthlyCountedDoneToday;
+  const countedTotalToday = weeklyCountedToday.length + monthlyCountedToday.length;
+  const totalDone = dailyDone + routineDoneSum + countedDoneToday;
+  const totalCount = memberDailyTodos.length + routineTotal + countedTotalToday;
+  // 뱃지 = 오늘 daily + 루틴 + "오늘 카운트" 표시된 주간·월간만
   const badge = getBadge(
-    dailyDone + routineDoneSum + weeklyCountedDoneToday,
-    memberDailyTodos.length + routineTotal + weeklyCountedToday.length
+    dailyDone + routineDoneSum + countedDoneToday,
+    memberDailyTodos.length + routineTotal + countedTotalToday
   );
   const [routineExpanded, setRoutineExpanded] = useState(false);
   const [tomorrowExpanded, setTomorrowExpanded] = useState(false);
@@ -5568,6 +5964,13 @@ function MemberCard({ member, currentDayKey }) {
         <>
           <div className="member-todo-title">WEEKLY</div>
           <MiniTodoList todos={visibleWeeklyTodos} />
+        </>
+      )}
+
+      {visibleMonthlyTodos.length > 0 && (
+        <>
+          <div className="member-todo-title">MONTHLY</div>
+          <MiniTodoList todos={visibleMonthlyTodos} />
         </>
       )}
 
@@ -5886,23 +6289,31 @@ function HabitHistory({ habits, currentDayKey, openMonth, onToggleMonth }) {
   );
 }
 
-function HistoryPanel({ dates, selectedDate, data, weeklyData, onSelect }) {
+function HistoryPanel({ dates, selectedDate, data, weeklyData, monthlyData, onSelect }) {
   const mergedMembers = (() => {
     const map = new Map();
     (data || []).forEach((m) => {
       const key = m.nickname || m.id;
-      map.set(key, { ...m, todos: m.todos || [], weeklyTodos: [] });
+      map.set(key, { ...m, todos: m.todos || [], weeklyTodos: [], monthlyTodos: [] });
     });
     (weeklyData || []).forEach((m) => {
       const key = m.nickname || m.id;
       if (map.has(key)) {
         map.get(key).weeklyTodos = m.todos || [];
       } else {
-        map.set(key, { ...m, todos: [], weeklyTodos: m.todos || [] });
+        map.set(key, { ...m, todos: [], weeklyTodos: m.todos || [], monthlyTodos: [] });
+      }
+    });
+    (monthlyData || []).forEach((m) => {
+      const key = m.nickname || m.id;
+      if (map.has(key)) {
+        map.get(key).monthlyTodos = m.todos || [];
+      } else {
+        map.set(key, { ...m, todos: [], weeklyTodos: [], monthlyTodos: m.todos || [] });
       }
     });
     return Array.from(map.values()).filter(
-      (m) => m.todos.length > 0 || m.weeklyTodos.length > 0
+      (m) => m.todos.length > 0 || m.weeklyTodos.length > 0 || m.monthlyTodos.length > 0
     );
   })();
 
@@ -5978,6 +6389,22 @@ function HistoryPanel({ dates, selectedDate, data, weeklyData, onSelect }) {
                     <div className="history-section-label">주간</div>
                     <div className="history-todos">
                       {member.weeklyTodos.map((t) => (
+                        <div
+                          key={t.id}
+                          className={`history-todo ${t.done ? "done" : ""}`}
+                        >
+                          <span className="history-check">{t.done ? "✓" : "○"}</span>
+                          {t.text}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {member.monthlyTodos.length > 0 && (
+                  <>
+                    <div className="history-section-label">월간</div>
+                    <div className="history-todos">
+                      {member.monthlyTodos.map((t) => (
                         <div
                           key={t.id}
                           className={`history-todo ${t.done ? "done" : ""}`}

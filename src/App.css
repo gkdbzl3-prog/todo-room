@@ -272,9 +272,13 @@ body,
   order: 1;
 }
 
-/* 모바일: 인증 목록은 요약이라 원본 패널들 뒤에 온다. */
-.my-panel-cert {
+/* 모바일: 월간은 인증 목록 바로 위. 인증 목록은 요약이라 가장 뒤에 온다. */
+.my-panel-monthly {
   order: 2;
+}
+
+.my-panel-cert {
+  order: 3;
 }
 
 /* ─── 내 카드 ─── */
@@ -928,6 +932,23 @@ input:focus {
   color: #fce9e4;
 }
 
+/* ─── 월간 패널 ─── */
+.todo-panel.monthly {
+  border-color: rgba(129, 140, 248, 0.25);
+}
+
+.todo-panel.monthly h2 {
+  color: #fce9e4;
+}
+
+/* 월간 TO-DO 머리 아래 늘 보이는 남은 기간 안내 */
+.month-countdown {
+  margin: -8px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 199, 140, 0.95);
+}
+
 /* (멤버 미니 상태는 동그라미 색으로만 표현) */
 
 
@@ -1313,9 +1334,16 @@ input:focus {
     order: unset;
   }
 
+  /* 가운데 열은 인증 목록(위) + 월간 TO-DO(아래) 두 칸으로 나눈다. */
   .my-panel-cert {
     grid-column: 2;
-    grid-row: 1 / -1;
+    grid-row: 1;
+    order: unset;
+  }
+
+  .my-panel-monthly {
+    grid-column: 2;
+    grid-row: 2;
     order: unset;
   }
 

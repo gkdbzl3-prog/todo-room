@@ -22,7 +22,7 @@ function latestByMember(records) {
 // 현재 문서는 그대로 두고, 현재 문서가 없는 사람만 최신 과거 문서에서 이월한다.
 // 빈/완료 목록도 최신 상태다. 더 오래된 미완료를 찾으면 삭제한 일이 부활한다.
 // 표시용 계산일 뿐 다른 사람의 Firestore 문서를 쓰거나 접속 시각을 갱신하지 않는다.
-export function projectMemberCarry(currentRecords, history, kind, weekStart) {
+export function projectMemberCarry(currentRecords, history, kind, periodStart) {
   const result = latestByMember(currentRecords);
   const seen = new Set(result.keys());
   const periods = [...history].sort((a, b) => b.key.localeCompare(a.key));
@@ -30,10 +30,11 @@ export function projectMemberCarry(currentRecords, history, kind, weekStart) {
     for (const [key, record] of latestByMember(period.records)) {
       if (seen.has(key)) continue;
       seen.add(key);
-      const todos = kind === "weekly"
-        ? mergeWeeklyForNewWeek(record.todos, [], weekStart)
+      // 주간·월간은 같은 규칙(기간 시작 전에 끝낸 것만 버림), 데일리는 하루 리셋.
+      const todos = kind === "weekly" || kind === "monthly"
+        ? mergeWeeklyForNewWeek(record.todos, [], periodStart)
         : resetTodosForNewDay(record.todos);
-      // 최근 접속한 날의 빈 목록도 활동 근거다. 버리면 오래된 주간 투두만
+      // 최근 접속한 날의 빈 목록도 활동 근거다. 버리면 오래된 주간·월간 투두만
       // 있는 멤버가 접속 다음 날 다시 장기미접속으로 오인된다.
       if (todos.length || isMemberRecentlyActive(record)) {
         result.set(key, { ...record, todos, fromHistory: true });

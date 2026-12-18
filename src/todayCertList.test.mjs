@@ -11,8 +11,8 @@ const DAY = "2026-09-27";
   assert.equal(certStatus(null), "ready");
 }
 
-// 세 갈래를 한 리스트로 모은다: 오늘 투두 → 주간 📌 → 루틴.
-// 주간은 오늘 카운트로 찍은 것(countedAt === dayKey)만 들어온다.
+// 네 갈래를 한 리스트로 모은다: 오늘 투두 → 주간 📌 → 월간 📌 → 루틴.
+// 주간·월간은 오늘 카운트로 찍은 것(countedAt === dayKey)만 들어온다.
 {
   const rows = buildCertList({
     dailyTodos: [
@@ -24,6 +24,10 @@ const DAY = "2026-09-27";
       { id: 11, text: "안 찍은 주간 항목", countedAt: "" },
       { id: 12, text: "다른 날 찍은 항목", countedAt: "2026-09-26" },
     ],
+    monthlyTodos: [
+      { id: 30, text: "연말정산 서류", countedAt: DAY, started: true },
+      { id: 31, text: "안 찍은 월간 항목" },
+    ],
     routineItems: [{ id: 20, text: "스트레칭" }],
     dayKey: DAY,
   });
@@ -34,6 +38,7 @@ const DAY = "2026-09-27";
       ["택배 부치기", "daily", "doing"],
       ["강의 시청", "daily", "done"],
       ["가계부 정리", "weekly", "ready"],
+      ["연말정산 서류", "monthly", "doing"],
       ["스트레칭", "routine", "ready"],
     ]
   );
@@ -62,16 +67,17 @@ const DAY = "2026-09-27";
   );
 }
 
-// React key는 출처까지 넣어 만든다 — 주간과 오늘이 같은 id를 가질 수 있다.
+// React key는 출처까지 넣어 만든다 — 오늘·주간·월간이 같은 id를 가질 수 있다.
 {
   const rows = buildCertList({
     dailyTodos: [{ id: 7, text: "오늘 쪽" }],
     weeklyTodos: [{ id: 7, text: "주간 쪽", countedAt: DAY }],
+    monthlyTodos: [{ id: 7, text: "월간 쪽", countedAt: DAY }],
     dayKey: DAY,
   });
 
-  assert.deepEqual(rows.map((r) => r.key), ["daily-7", "weekly-7"]);
-  assert.equal(new Set(rows.map((r) => r.key)).size, 2);
+  assert.deepEqual(rows.map((r) => r.key), ["daily-7", "weekly-7", "monthly-7"]);
+  assert.equal(new Set(rows.map((r) => r.key)).size, 3);
 }
 
 // 빠진 입력과 빈 입력은 빈 배열 — 호출 측이 없을 때 패널을 숨길 수 있어야 한다.
@@ -80,6 +86,10 @@ const DAY = "2026-09-27";
   assert.deepEqual(buildCertList({}), []);
   assert.deepEqual(
     buildCertList({ weeklyTodos: [{ id: 1, text: "안 찍음" }], dayKey: DAY }),
+    []
+  );
+  assert.deepEqual(
+    buildCertList({ monthlyTodos: [{ id: 1, text: "안 찍음" }], dayKey: DAY }),
     []
   );
 }
