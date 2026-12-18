@@ -6022,10 +6022,10 @@ function MemberCard({ member, currentDayKey }) {
       <MiniTodoList todos={memberDailyTodos} />
 
       <div className="member-todo-title">WEEKLY</div>
-      <MiniTodoList todos={visibleWeeklyTodos} emptyText="없음" />
+      <MiniTodoList todos={visibleWeeklyTodos} />
 
       <div className="member-todo-title">MONTHLY</div>
-      <MiniTodoList todos={visibleMonthlyTodos} emptyText="없음" />
+      <MiniTodoList todos={visibleMonthlyTodos} />
 
       {visibleTomorrowTodos.length > 0 && (
         <>
@@ -6111,9 +6111,9 @@ function MemberCard({ member, currentDayKey }) {
 
 
 /* ─────────────── MiniTodoList ─────────────── */
-function MiniTodoList({ todos, emptyText = "아직 투두 없음" }) {
+function MiniTodoList({ todos }) {
   if (!todos.length) {
-    return <div className="mini-empty">{emptyText}</div>;
+    return <div className="mini-empty">투두 없음</div>;
   }
   return (
     <div className="member-mini-todos">
