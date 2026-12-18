@@ -1099,6 +1099,10 @@ input:focus {
 }
 
 .member-card {
+  /* 멤버 목록은 데스크탑에서 그리드다. 그리드 자식은 기본이 min-width:auto라
+     긴 투두 한 줄이 카드를 칸 밖으로 밀어 넓혔고, 글자가 잘려 나갔다(줄임표도
+     안 붙음). 0으로 눌러야 카드 안에서 줄임표가 걸린다. */
+  min-width: 0;
   padding: 14px;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.06);
@@ -1221,7 +1225,12 @@ input:focus {
   box-shadow: 0 0 6px rgba(34, 197, 94, 0.5);
 }
 
+/* flex 자식은 기본이 min-width:auto라 글자보다 좁아지지 않는다. 그래서 긴 투두가
+   줄어드는 대신 카드 밖으로 넘쳐 잘렸고, 줄임표는 나올 자리가 없었다.
+   min-width:0을 줘야 비로소 줄어들면서 "…"가 붙는다. */
 .mini-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
