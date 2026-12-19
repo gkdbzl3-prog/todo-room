@@ -20,10 +20,14 @@ const newId = () => {
 };
 
 // 진행 전 → 진행중 → 완료 → 진행 전 (원본 cycleDaily/cycleWeekly)
+// stateAt(누른 시각)은 원본 App과 같은 규칙이다 — 같은 닉네임 문서를 합칠 때 "누가 나중에
+// 썼나"가 아니라 "누가 나중에 눌렀나"로 가른다. 안 찍으면 여기서 누른 게 React 앱의
+// 체크한테 항상 진다(src/itemState.js 참고).
 function cyclePatch(t) {
-  if (!t.started && !t.done) return { started: true };
-  if (t.started && !t.done) return { done: true, completedAt: Date.now() };
-  return { started: false, done: false, completedAt: null };
+  const stateAt = Date.now();
+  if (!t.started && !t.done) return { started: true, stateAt };
+  if (t.started && !t.done) return { done: true, completedAt: stateAt, stateAt };
+  return { started: false, done: false, completedAt: null, stateAt };
 }
 
 function cycleTodo(kind, id) {

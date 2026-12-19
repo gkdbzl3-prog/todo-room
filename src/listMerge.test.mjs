@@ -110,4 +110,26 @@ import { mergeThreeWay, mergeOwnPayload, listFieldOfPayload } from "./listMerge.
   assert.equal(mergeOwnPayload(p, { items: [{ id: 1 }] }, null), p);
 }
 
-console.log("listMerge 테스트 12개 통과");
+// 13. 백그라운드의 다른 기기가 낡은 목록으로 자기 문서를 저장할 때, 그 사이 이 항목을
+//     완료해 둔 서버 상태를 미완료로 되돌리지 않는다. 그 기기 입장에선 base와 달라
+//     "내가 건드렸다"로 보이지만, 실제로 나중에 누른 쪽은 서버다.
+{
+  const base = [{ id: 1, text: "A", done: true, started: true, stateAt: 500 }];
+  const mine = [{ id: 1, text: "A", done: false, started: false }];
+  const theirs = [{ id: 1, text: "A", done: true, started: true, stateAt: 500 }];
+  assert.deepEqual(mergeThreeWay({ base, mine, theirs }), [
+    { id: 1, text: "A", done: true, started: true, completedAt: null, stateAt: 500 },
+  ]);
+}
+
+// 14. 내가 더 나중에 눌렀으면 내 것이 이긴다(13의 반대 방향).
+{
+  const base = [{ id: 1, text: "A", done: false, started: false, stateAt: 100 }];
+  const mine = [{ id: 1, text: "A", done: true, started: true, stateAt: 900 }];
+  const theirs = [{ id: 1, text: "A", done: false, started: true, stateAt: 500 }];
+  assert.deepEqual(mergeThreeWay({ base, mine, theirs }), [
+    { id: 1, text: "A", done: true, started: true, stateAt: 900 },
+  ]);
+}
+
+console.log("listMerge 테스트 14개 통과");

@@ -63,6 +63,7 @@ import {
   splitTomorrowTodos,
 } from "./tomorrowRoutine";
 import { getOwnTodosFromRemote } from "./weeklyState";
+import { reconcileItemStates, stampItemState } from "./itemState";
 import { shouldShowMemberEventName } from "./eventVisibility";
 import {
   addChallengeGoalOption,
@@ -600,14 +601,19 @@ function mergeRecordsByNickname(records, todoKey = "todos") {
     const preferred = choosePreferredRecord(existing, record, todoKey);
     const fallback = preferred === existing ? record : existing;
 
+    // 어느 목록을 담을지는 예전 그대로 "항목 많은 쪽"으로 고른다(항목을 잃지 않는 쪽).
+    // 다만 고른 뒤 상태는 두 문서 중 나중에 누른 쪽으로 맞춘다 — 통째로 한 쪽을 고르면
+    // 백그라운드에 떠 있던 기기의 낡은 미완료가 방금 누른 완료를 덮는다(itemState.js).
+    const takePreferred =
+      getTodoCount(preferred[todoKey]) >= getTodoCount(fallback[todoKey]);
+    const chosen = (takePreferred ? preferred[todoKey] : fallback[todoKey]) || [];
+    const other = (takePreferred ? fallback[todoKey] : preferred[todoKey]) || [];
+
     merged.set(key, {
       ...existing,
       ...preferred,
       avatar: preferred.avatar || fallback.avatar || "",
-      [todoKey]:
-        getTodoCount(preferred[todoKey]) >= getTodoCount(fallback[todoKey])
-          ? preferred[todoKey] || []
-          : fallback[todoKey] || [],
+      [todoKey]: reconcileItemStates(chosen, other),
     });
   });
 
@@ -2117,24 +2123,24 @@ export default function App() {
           const state = it.noteState || {};
           const allDone = parts.every((p) => state[p] === "done");
           if (allDone) {
-            return { ...it, noteState: {}, started: false, done: false, completedAt: null };
+            return stampItemState({ ...it, noteState: {}, started: false, done: false, completedAt: null });
           }
           const nextState = {};
           parts.forEach((p) => {
             nextState[p] = "done";
           });
           completedItem = it;
-          return { ...it, noteState: nextState, started: true, done: true, completedAt: Date.now() };
+          return stampItemState({ ...it, noteState: nextState, started: true, done: true, completedAt: Date.now() });
         }
         // 진행 전 → 진행중
-        if (!it.started && !it.done) return { ...it, started: true };
+        if (!it.started && !it.done) return stampItemState({ ...it, started: true });
         // 진행중 → 완료
         if (it.started && !it.done) {
           completedItem = it;
-          return { ...it, done: true, completedAt: Date.now() };
+          return stampItemState({ ...it, done: true, completedAt: Date.now() });
         }
         // 완료 → 진행 전 (되돌리기)
-        return { ...it, started: false, done: false, completedAt: null };
+        return stampItemState({ ...it, started: false, done: false, completedAt: null });
       }),
     };
     if (completedItem) notifyComplete(completedItem.text, " (루틴)");
@@ -2160,13 +2166,13 @@ export default function App() {
         } else delete state[part];
         // 부모 루틴은 조각이 전부 완료됐을 때만 완료.
         const allDone = parts.length > 0 && parts.every((p) => state[p] === "done");
-        return {
+        return stampItemState({
           ...it,
           noteState: state,
           started: allDone || parts.some((p) => state[p]),
           done: allDone,
           completedAt: allDone ? Date.now() : null,
-        };
+        });
       }),
     };
     if (completedText) notifyComplete(completedText, " (루틴)");
@@ -3277,13 +3283,13 @@ export default function App() {
     const next = myDailyRef.current.map((t) => {
       if (t.id !== id) return t;
       // 진행 전 → 진행중
-      if (!t.started && !t.done) return { ...t, started: true };
+      if (!t.started && !t.done) return stampItemState({ ...t, started: true });
       // 진행중 → 완료
       if (t.started && !t.done) {
-        return { ...t, done: true, completedAt: Date.now() };
+        return stampItemState({ ...t, done: true, completedAt: Date.now() });
       }
       // 완료 → 진행 전 (되돌리기)
-      return { ...t, started: false, done: false, completedAt: null };
+      return stampItemState({ ...t, started: false, done: false, completedAt: null });
     });
     commitMyDaily(next);
     syncMyDaily(next);
@@ -3441,11 +3447,11 @@ export default function App() {
     if (target && target.started && !target.done) notifyComplete(target.text, " (주간)");
     const next = myWeekly.map((t) => {
       if (t.id !== id) return t;
-      if (!t.started && !t.done) return { ...t, started: true };
+      if (!t.started && !t.done) return stampItemState({ ...t, started: true });
       if (t.started && !t.done) {
-        return { ...t, done: true, completedAt: Date.now() };
+        return stampItemState({ ...t, done: true, completedAt: Date.now() });
       }
-      return { ...t, started: false, done: false, completedAt: null };
+      return stampItemState({ ...t, started: false, done: false, completedAt: null });
     });
     pendingWeeklyTodosRef.current = next;
     setMyWeekly(next);
@@ -3509,11 +3515,11 @@ export default function App() {
     commitMyMonthly(
       myMonthly.map((t) => {
         if (t.id !== id) return t;
-        if (!t.started && !t.done) return { ...t, started: true };
+        if (!t.started && !t.done) return stampItemState({ ...t, started: true });
         if (t.started && !t.done) {
-          return { ...t, done: true, completedAt: Date.now() };
+          return stampItemState({ ...t, done: true, completedAt: Date.now() });
         }
-        return { ...t, started: false, done: false, completedAt: null };
+        return stampItemState({ ...t, started: false, done: false, completedAt: null });
       })
     );
   };

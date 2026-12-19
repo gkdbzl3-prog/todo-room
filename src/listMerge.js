@@ -17,6 +17,8 @@
 // base를 모르면(새로고침 직후) 지우기를 분간할 수 없으므로 아무것도 지우지 않는다 —
 // 양쪽을 합치고 겹치는 항목만 내 것으로 둔다.
 
+import { pickFresherState } from "./itemState.js";
+
 const toArray = (value) => (Array.isArray(value) ? value : []);
 
 export const itemKey = (item) =>
@@ -59,7 +61,10 @@ export function mergeThreeWay({ base, mine, theirs }) {
       return;
     }
 
-    out.push(iTouched ? item : theirItem);
+    // 내가 건드린 항목이어도, 서버 쪽 상태가 더 나중에 눌린 것이면 그 상태를 따른다.
+    // "내가 건드렸다"는 base와 다르다는 뜻일 뿐이라, 화면이 낡은 채로 저장되는 기기에선
+    // 안 누른 항목까지 건드린 것으로 보인다(itemState.js 참고).
+    out.push(iTouched ? pickFresherState(item, theirItem) : theirItem);
   });
 
   theirsList.forEach((item) => {

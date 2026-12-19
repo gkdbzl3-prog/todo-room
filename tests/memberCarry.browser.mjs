@@ -26,6 +26,9 @@ const data = new Map(Object.entries({
 }));
 const listeners = new Set();
 const writes = [];
+// main.jsx가 로그인(authReady)을 기다린 뒤에야 앱을 그린다. 이게 없으면 마운트가 안 된다.
+export const auth = null;
+export const authReady = Promise.resolve(null);
 export const db = {};
 export const collection = (_, path) => ({ path });
 export const doc = (_, path, id) => ({ path, id });
